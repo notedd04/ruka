@@ -316,9 +316,10 @@ class TurnTimelineBuilder {
             }
             currentThinkingId = null
         }
-        val existingIdx = currentProseId?.let { pid -> segments.indexOfFirst { it.id == pid } } ?: -1
-        if (existingIdx >= 0) {
-            segments[existingIdx] = TurnSegment.Prose(id = currentProseId!!, text = clean)
+        val pid = currentProseId
+        val existingIdx = if (pid != null) segments.indexOfFirst { it.id == pid } else -1
+        if (pid != null && existingIdx >= 0) {
+            segments[existingIdx] = TurnSegment.Prose(id = pid, text = clean)
         } else {
             val id = "seg_${++seq}"
             currentProseId = id

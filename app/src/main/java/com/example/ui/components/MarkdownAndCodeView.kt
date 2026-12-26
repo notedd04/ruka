@@ -1052,20 +1052,26 @@ private fun AioAttachmentCard(
         }
 
         ext in setOf("png", "jpg", "jpeg", "webp", "gif") && physicalFile != null -> {
-            InlineArtworkCard(
-                alt = attachment.note.ifBlank { attachment.relativePath },
-                source = physicalFile!!.absolutePath
-            )
+            val file = physicalFile
+            if (file != null) {
+                InlineArtworkCard(
+                    alt = attachment.note.ifBlank { attachment.relativePath },
+                    source = file.absolutePath
+                )
+            }
         }
 
         ext in setOf("wav", "mp3", "ogg", "m4a") && physicalFile != null -> {
-            InlineAudioPlayerCard(
-                title = attachment.note.ifBlank { attachment.relativePath.substringAfterLast('/') },
-                source = physicalFile!!.absolutePath,
-                playbackState = audioPlaybackState,
-                onTogglePlay = onTogglePlayAudio,
-                onSeek = onSeekAudio
-            )
+            val file = physicalFile
+            if (file != null) {
+                InlineAudioPlayerCard(
+                    title = attachment.note.ifBlank { attachment.relativePath.substringAfterLast('/') },
+                    source = file.absolutePath,
+                    playbackState = audioPlaybackState,
+                    onTogglePlay = onTogglePlayAudio,
+                    onSeek = onSeekAudio
+                )
+            }
         }
 
         else -> {
@@ -1110,12 +1116,13 @@ private fun AioAttachmentCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (physicalFile != null && ext !in setOf("aiop", "zip")) {
+                    val fileForPreview = physicalFile
+                    if (fileForPreview != null && ext !in setOf("aiop", "zip")) {
                         IconButton(
                             onClick = {
                                 scope.launch(Dispatchers.IO) {
                                     previewText = runCatching {
-                                        physicalFile!!.readText().take(24_000)
+                                        fileForPreview.readText().take(24_000)
                                     }.getOrNull()
                                     showCodeModal = previewText != null
                                 }
@@ -2082,8 +2089,8 @@ private fun InteractiveFlashcardDeckCard(
     val flipRotation by animateFloatAsState(
         targetValue = if (isFlipped) 180f else 0f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
-            stiffness = Spring.StiffnessMediumLow
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium
         ),
         label = "flashcard_flip"
     )
@@ -3130,26 +3137,30 @@ internal fun parseMarkdownBlocks(
                 result.add(MarkdownBlock.MathBlock(sb.toString().trim()))
                 i++
             }
-            audioLineRegex.matches(trimmed) -> {
-                val m = audioLineRegex.find(trimmed)!!
-                val audioTitle = m.groupValues[1].ifBlank { m.groupValues[3] }.trim()
-                val audioSrc = m.groupValues[2].ifBlank { m.groupValues[4] }.trim()
-                result.add(
-                    MarkdownBlock.AudioBlock(
-                        title = audioTitle.ifBlank { "AIO Audio" },
-                        source = audioSrc
+            audioLineRegex.find(trimmed) != null -> {
+                val m = audioLineRegex.find(trimmed)
+                if (m != null) {
+                    val audioTitle = m.groupValues[1].ifBlank { m.groupValues[3] }.trim()
+                    val audioSrc = m.groupValues[2].ifBlank { m.groupValues[4] }.trim()
+                    result.add(
+                        MarkdownBlock.AudioBlock(
+                            title = audioTitle.ifBlank { "AIO Audio" },
+                            source = audioSrc
+                        )
                     )
-                )
+                }
                 i++
             }
-            imageLineRegex.matches(trimmed) -> {
-                val m = imageLineRegex.find(trimmed)!!
-                result.add(
-                    MarkdownBlock.ImageBlock(
-                        alt = m.groupValues[1].trim(),
-                        source = m.groupValues[2].trim()
+            imageLineRegex.find(trimmed) != null -> {
+                val m = imageLineRegex.find(trimmed)
+                if (m != null) {
+                    result.add(
+                        MarkdownBlock.ImageBlock(
+                            alt = m.groupValues[1].trim(),
+                            source = m.groupValues[2].trim()
+                        )
                     )
-                )
+                }
                 i++
             }
             trimmed.startsWith("|") && i + 1 < lines.size && lines[i + 1].trim().startsWith("|") && lines[i + 1].contains("---") -> {
@@ -3178,61 +3189,69 @@ internal fun parseMarkdownBlocks(
                 result.add(MarkdownBlock.Quote(trimmed.removePrefix("> ")))
                 i++
             }
-            duskFileMarkerRegex.matches(trimmed) -> {
-                val m = duskFileMarkerRegex.find(trimmed)!!
-                val pid = m.groupValues[1].trim()
-                val rel = m.groupValues[2].trim()
-                val lc = m.groupValues[3].toIntOrNull() ?: 0
-                val lang = m.groupValues[4].trim()
-                result.add(
-                    MarkdownBlock.DuskFileLink(
-                        projectId = pid,
-                        relativePath = rel,
-                        lineCount = lc,
-                        language = lang
+            duskFileMarkerRegex.find(trimmed) != null -> {
+                val m = duskFileMarkerRegex.find(trimmed)
+                if (m != null) {
+                    val pid = m.groupValues[1].trim()
+                    val rel = m.groupValues[2].trim()
+                    val lc = m.groupValues[3].toIntOrNull() ?: 0
+                    val lang = m.groupValues[4].trim()
+                    result.add(
+                        MarkdownBlock.DuskFileLink(
+                            projectId = pid,
+                            relativePath = rel,
+                            lineCount = lc,
+                            language = lang
+                        )
                     )
-                )
+                }
                 i++
             }
-            aioAttachMarkerRegex.matches(trimmed) -> {
-                val m = aioAttachMarkerRegex.find(trimmed)!!
-                result.add(
-                    MarkdownBlock.AioAttachment(
-                        projectId = m.groupValues[1].trim(),
-                        relativePath = m.groupValues[2].trim(),
-                        revision = m.groupValues[3].toIntOrNull() ?: 0,
-                        note = m.groupValues[4].trim()
+            aioAttachMarkerRegex.find(trimmed) != null -> {
+                val m = aioAttachMarkerRegex.find(trimmed)
+                if (m != null) {
+                    result.add(
+                        MarkdownBlock.AioAttachment(
+                            projectId = m.groupValues[1].trim(),
+                            relativePath = m.groupValues[2].trim(),
+                            revision = m.groupValues[3].toIntOrNull() ?: 0,
+                            note = m.groupValues[4].trim()
+                        )
                     )
-                )
+                }
                 i++
             }
-            duskMarkdownLinkRegex.matches(trimmed) -> {
-                val m = duskMarkdownLinkRegex.find(trimmed)!!
-                val lbl = m.groupValues[1].trim()
-                val pid = m.groupValues[3].trim()
-                val rel = m.groupValues[4].trim()
-                val extLang = rel.substringAfterLast('.', "")
-                result.add(
-                    MarkdownBlock.DuskFileLink(
-                        projectId = pid,
-                        relativePath = rel,
-                        lineCount = 0,
-                        language = extLang,
-                        label = lbl
+            duskMarkdownLinkRegex.find(trimmed) != null -> {
+                val m = duskMarkdownLinkRegex.find(trimmed)
+                if (m != null) {
+                    val lbl = m.groupValues[1].trim()
+                    val pid = m.groupValues[3].trim()
+                    val rel = m.groupValues[4].trim()
+                    val extLang = rel.substringAfterLast('.', "")
+                    result.add(
+                        MarkdownBlock.DuskFileLink(
+                            projectId = pid,
+                            relativePath = rel,
+                            lineCount = 0,
+                            language = extLang,
+                            label = lbl
+                        )
                     )
-                )
+                }
                 i++
             }
-            aioMarkdownLinkRegex.matches(trimmed) -> {
-                val m = aioMarkdownLinkRegex.find(trimmed)!!
-                result.add(
-                    MarkdownBlock.AioAttachment(
-                        projectId = m.groupValues[3].trim(),
-                        relativePath = m.groupValues[4].trim(),
-                        revision = m.groupValues[5].toIntOrNull() ?: 0,
-                        note = m.groupValues[1].trim()
+            aioMarkdownLinkRegex.find(trimmed) != null -> {
+                val m = aioMarkdownLinkRegex.find(trimmed)
+                if (m != null) {
+                    result.add(
+                        MarkdownBlock.AioAttachment(
+                            projectId = m.groupValues[3].trim(),
+                            relativePath = m.groupValues[4].trim(),
+                            revision = m.groupValues[5].toIntOrNull() ?: 0,
+                            note = m.groupValues[1].trim()
+                        )
                     )
-                )
+                }
                 i++
             }
             trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
@@ -3243,19 +3262,20 @@ internal fun parseMarkdownBlocks(
                 result.add(MarkdownBlock.Divider)
                 i++
             }
-            Regex("""^(\d{1,3})\.\s+(.+)$""").matches(trimmed) -> {
-                val m = Regex("""^(\d{1,3})\.\s+(.+)$""").find(trimmed)!!
-                val num = m.groupValues[1].toIntOrNull() ?: 1
-                result.add(MarkdownBlock.OrderedItem(num, m.groupValues[2]))
-                i++
-            }
-            trimmed.isEmpty() -> i++
             else -> {
-                val para = StringBuilder(line)
-                i++
-                while (i < lines.size) {
-                    val next = lines[i].trim()
-                    if (next.isEmpty() || next.startsWith("#") || next.startsWith("```") ||
+                val orderedMatch = Regex("""^(\d{1,3})\.\s+(.+)$""").find(trimmed)
+                if (orderedMatch != null) {
+                    val num = orderedMatch.groupValues[1].toIntOrNull() ?: 1
+                    result.add(MarkdownBlock.OrderedItem(num, orderedMatch.groupValues[2]))
+                    i++
+                } else if (trimmed.isEmpty()) {
+                    i++
+                } else {
+                    val para = StringBuilder(line)
+                    i++
+                    while (i < lines.size) {
+                        val next = lines[i].trim()
+                        if (next.isEmpty() || next.startsWith("#") || next.startsWith("```") ||
                         next.startsWith("- ") || next.startsWith("* ") || next.startsWith("> ") ||
                         next == "---" || next == "***" || next == "___" ||
                         Regex("""^\d{1,3}\.\s+""").containsMatchIn(next) ||
@@ -3307,6 +3327,7 @@ internal fun parseMarkdownBlocks(
                         val hasUnclosedMarkdown = isStreaming && i >= lines.size && hasUnclosedInlineToken(paraText)
                         result.add(MarkdownBlock.Paragraph(paraText, isStreamingUnclosed = hasUnclosedMarkdown))
                     }
+                }
                 }
             }
         }

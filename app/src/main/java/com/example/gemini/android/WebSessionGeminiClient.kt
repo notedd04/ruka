@@ -77,6 +77,8 @@ class WebSessionGeminiClient(
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val clientsByAccount = ConcurrentHashMap<String, OkHttpClient>()
     private val tokensByAccount = ConcurrentHashMap<String, BootstrapTokens>()
+    private val tokenMutexByAccount = ConcurrentHashMap<String, Mutex>()
+    private val lastUsageRefreshMsByAccount = ConcurrentHashMap<String, Long>()
     private val mutexByAccount = ConcurrentHashMap<String, Mutex>()
     private val reqCounter = java.util.concurrent.atomic.AtomicInteger(100_000)
 
@@ -331,6 +333,7 @@ class WebSessionGeminiClient(
             val turnStartMs = System.currentTimeMillis()
             var busyAttempt = 0
             var tokenRetried = false
+            var authRetried = false
             var stallRetried = false
             var deliveredDone = false
             var latestPartialText = ""
@@ -570,6 +573,15 @@ class WebSessionGeminiClient(
                             continue
                         }
                         if (err.code == GeminiErrorCode.AUTH_EXPIRED) {
+                            if (!authRetried) {
+                                authRetried = true
+                                send(GeminiEvent.Status(StreamPhase.CONNECTING, "Refreshing Gemini session…"))
+                                val rotated = rotateCookies(acctId)
+                                tokensByAccount.remove(acctId)
+                                if (rotated || fetchBootstrapTokens(acctId, forceRefresh = true) is BootstrapParseResult.Success) {
+                                    continue
+                                }
+                            }
                             vault.updateAccountState(acctId, WebAccountState.EXPIRED)
                         }
                         // Rate limits are tracked strictly per (providerId, modelId, accountKeyHash)
@@ -593,6 +605,14 @@ class WebSessionGeminiClient(
                         return@withLock
                     }
 
+                    if (!hasStructurallyCompleteReply(finalText)) {
+                        diagnostics.logEvent(
+                            "stream",
+                            "Reply ended with unclosed markdown fence or plan tag (${finalText.length} chars) for $acctId",
+                            isDeveloperMode()
+                        )
+                    }
+
                     send(GeminiEvent.Status(StreamPhase.FINISHING, "Finishing…", totalDurMs))
                     journalStore.delete(req.requestId)
                     vault.updateAccountState(acctId, WebAccountState.ACTIVE)
@@ -607,9 +627,13 @@ class WebSessionGeminiClient(
                     )
                     deliveredDone = true
 
-                    // Non-blocking usage snapshot refresh after turn finishes (Spec §7.2)
-                    bgScope.launch {
-                        runCatching { usage() }
+                    // Non-blocking throttled usage snapshot refresh after turn finishes (Spec §7.2)
+                    val lastUsageAt = lastUsageRefreshMsByAccount[acctId] ?: 0L
+                    if (System.currentTimeMillis() - lastUsageAt >= USAGE_REFRESH_COOLDOWN_MS) {
+                        lastUsageRefreshMsByAccount[acctId] = System.currentTimeMillis()
+                        bgScope.launch {
+                            runCatching { usage() }
+                        }
                     }
                 } catch (ce: CancellationException) {
                     val soFar = GeminiTextSanitizer.sanitizeFinalText(latestPartialText)
@@ -947,13 +971,16 @@ class WebSessionGeminiClient(
     }
 
     private suspend fun ensureTokens(accountId: String): BootstrapTokens? {
-        val cached = tokensByAccount[accountId]
-        if (cached != null && System.currentTimeMillis() - cached.fetchedAtMillis < 30 * 60_000L) {
-            return cached
-        }
-        return when (val res = fetchBootstrapTokens(accountId, forceRefresh = true)) {
-            is BootstrapParseResult.Success -> res.tokens
-            else -> null
+        val mutex = tokenMutexByAccount.getOrPut(accountId) { Mutex() }
+        return mutex.withLock {
+            val cached = tokensByAccount[accountId]
+            if (cached != null && System.currentTimeMillis() - cached.fetchedAtMillis < 30 * 60_000L) {
+                return@withLock cached
+            }
+            when (val res = fetchBootstrapTokens(accountId, forceRefresh = true)) {
+                is BootstrapParseResult.Success -> res.tokens
+                else -> null
+            }
         }
     }
 
@@ -982,21 +1009,13 @@ class WebSessionGeminiClient(
     }
 
     private fun captureRotatedSetCookies(accountId: String, setCookieHeaders: List<String>) {
-        if (setCookieHeaders.isEmpty()) return
-        val updates = LinkedHashMap<String, String>()
-        setCookieHeaders.forEach { line ->
-            val firstPair = line.substringBefore(';').trim()
-            val eq = firstPair.indexOf('=')
-            if (eq > 0) {
-                val name = firstPair.substring(0, eq).trim()
-                val value = firstPair.substring(eq + 1).trim()
-                if (name.startsWith("__Secure-1PSID") || name == "NID" || name == "SIDCC") {
-                    updates[name] = value
-                }
-            }
-        }
+        val updates = extractSetCookiePairs(setCookieHeaders)
         if (updates.isNotEmpty()) {
             vault.mergeRotatedCookies(accountId, updates)
         }
+    }
+
+    companion object {
+        private const val USAGE_REFRESH_COOLDOWN_MS = 90_000L
     }
 }

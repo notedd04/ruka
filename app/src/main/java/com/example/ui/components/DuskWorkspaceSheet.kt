@@ -279,8 +279,8 @@ fun DuskWorkspaceSheet(
                 progress = { (quotaStatus.usedPercent / 100f).coerceIn(0.01f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(999.dp))
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
             )
 
             // Project switcher chips
@@ -511,7 +511,7 @@ fun DuskWorkspaceSheet(
                                             }
                                         },
                                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                     ) {
                                         Row(

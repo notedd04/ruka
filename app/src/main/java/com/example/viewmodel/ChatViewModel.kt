@@ -3869,7 +3869,7 @@ class ChatViewModel(
             } else {
                 null
             }
-            val activeMemorySliceXml = if (prefersSingleShotPrompt && !isApprovedPlanRun) "" else activeMemorySlice?.toXmlBlock().orEmpty()
+            val activeMemorySliceXml = if (prefersSingleShotPrompt && !isApprovedPlanRun && cachedActivePath == null) "" else activeMemorySlice?.toXmlBlock().orEmpty()
             val hasCachedActiveTarget = cachedActivePath != null && activeMemorySliceXml.isNotBlank()
 
             // Never run heavy creation stage-drafting prompts or post-stream code enforcement on a Plan turn or non-build turn
@@ -4306,7 +4306,9 @@ class ChatViewModel(
                     val prefs = container.preferencesStore.preferences.first()
                     val accounts = container.webSessionVault.listAccounts()
                     val currentAcctId = prefs.activeWebAccountId
-                    val otherHealthy = accounts.firstOrNull { it.id != currentAcctId && it.isHealthyForUse }
+                    val otherHealthy = accounts.firstOrNull {
+                        it.id != currentAcctId && it.isHealthyForUse && container.webSessionVault.hasCookies(it.id)
+                    }
                     val policy = prefs.webSessionLimitPolicy
 
                     if (policy == com.example.data.local.WebSessionLimitPolicy.AUTO_SWITCH && otherHealthy != null) {
@@ -5534,7 +5536,7 @@ class ChatViewModel(
                     _streamingSegments.value = turnTimelineBuilder.recordPivot("Delivering creation now")
                     loopTurns += ChatTurn("assistant", strippedNow.take(1_200))
                     val nudge = if (singleShotRecovery) {
-                        "Stop narrating next steps and deliver the complete, runnable artifact right now as ONE self-contained ```html or ```aio block (using window.Muse if it is motion/animation). No project folder, no plan block, no placeholders."
+                        "Stop narrating next steps and deliver the complete, runnable artifact right now as ONE self-contained ```html or ```aio block (use pure Canvas 2D for custom narrative/character animation or window.Muse for living-ink graphic/kinetic-type loops — never invent APIs or ask the user to copy HTML). No project folder, no plan block, no placeholders."
                     } else {
                         "Stop narrating next steps and execute immediately — either emit the required tool calls (`write_file` / `apply_patch`) or deliver the complete runnable ```html/```aio creation now."
                     }
@@ -6058,7 +6060,7 @@ class ChatViewModel(
                 _streamingSegments.value = turnTimelineBuilder.recordPivot("Delivering creation now")
                 loopTurns += ChatTurn("assistant", strippedDraftCheck.ifBlank { "Updated checklist." }.take(1_200))
                 val nudge = if (singleShotRecovery) {
-                    "Checklist updated. Now deliver the complete, runnable artifact right away as ONE self-contained ```html or ```aio block (using window.Muse if it is motion/animation). No project folder or further checklists."
+                    "Checklist updated. Now deliver the complete, runnable artifact right away as ONE self-contained ```html or ```aio block (use pure Canvas 2D for custom narrative/character animation or window.Muse for living-ink graphic/kinetic-type loops — never invent APIs or ask the user to copy HTML). No project folder or further checklists."
                 } else {
                     "Checklist updated. Execute the implementation immediately now — emit the file edits or complete runnable ```html/```aio creation."
                 }

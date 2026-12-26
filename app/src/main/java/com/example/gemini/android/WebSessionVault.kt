@@ -293,7 +293,18 @@ class WebSessionVault(
                 return
             }
             val now = System.currentTimeMillis()
-            updateAccountLocked(accountId) { it.copy(lastRefreshedAtMillis = now, state = WebAccountState.ACTIVE) }
+            val rotatedAuthCookie = setCookiePairs.keys.any {
+                it.equals("__Secure-1PSID", ignoreCase = true) ||
+                    it.equals("__Secure-1PSIDTS", ignoreCase = true)
+            }
+            updateAccountLocked(accountId) { rec ->
+                val nextState = if (rotatedAuthCookie && rec.state != WebAccountState.DISABLED) {
+                    WebAccountState.ACTIVE
+                } else {
+                    rec.state
+                }
+                rec.copy(lastRefreshedAtMillis = now, state = nextState)
+            }
         }
     }
 

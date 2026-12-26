@@ -53,30 +53,39 @@ class AioBuildStatusService : Service() {
 
         syncJob?.cancel()
         syncJob = scope.launch {
-            val container = AioContainer.getInstance(applicationContext)
-            var idleTicks = 0
-            while (isActive && idleTicks < 4) {
-                if (container.networkMonitor.refresh().isOnline) {
-                    container.cloudRuntimeSyncRepository.flushOutbox(projectId)
-                    container.cloudRuntimeSyncRepository.pullEvents(projectId)
-                    container.offloadTaskCoordinator.syncAllActiveOnce()
-                }
-                val cursor = container.database.syncCursorDao().get(projectId)
-                val activeOffloads = container.database.offloadedTaskDao().listActive()
-                val label = cursor?.focusingOn?.takeIf { it.isNotBlank() } ?: focusingOn
-                updateNotification(label)
+            try {
+                val container = AioContainer.getInstance(applicationContext)
+                var idleTicks = 0
+                while (isActive && idleTicks < 4) {
+                    runCatching {
+                        if (container.networkMonitor.refresh().isOnline) {
+                            container.cloudRuntimeSyncRepository.flushOutbox(projectId)
+                            container.cloudRuntimeSyncRepository.pullEvents(projectId)
+                            container.offloadTaskCoordinator.syncAllActiveOnce()
+                        }
+                    }
+                    val cursor = runCatching { container.database.syncCursorDao().get(projectId) }.getOrNull()
+                    val activeOffloads = runCatching { container.database.offloadedTaskDao().listActive() }.getOrDefault(emptyList())
+                    val label = cursor?.focusingOn?.takeIf { it.isNotBlank() } ?: focusingOn
+                    updateNotification(label)
 
-                val isStillBuilding = activeOffloads.isNotEmpty() ||
-                    cursor?.activeBuildPhase in setOf("SCOPE", "VISUAL", "ROADMAP", "BUILD", "VERIFY")
-                if (isStillBuilding) {
-                    idleTicks = 0
-                } else {
-                    idleTicks++
+                    val isStillBuilding = activeOffloads.isNotEmpty() ||
+                        cursor?.activeBuildPhase in setOf("SCOPE", "VISUAL", "ROADMAP", "BUILD", "VERIFY")
+                    if (isStillBuilding) {
+                        idleTicks = 0
+                    } else {
+                        idleTicks++
+                    }
+                    delay(4_500L)
                 }
-                delay(4_500L)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Swallow unexpected sync errors so the background service never crashes the app
+            } finally {
+                runCatching { CloudSyncWorker.schedule(applicationContext, projectId) }
+                stopSelfCleanly()
             }
-            CloudSyncWorker.schedule(applicationContext, projectId)
-            stopSelfCleanly()
         }
         return START_NOT_STICKY
     }
@@ -99,13 +108,13 @@ class AioBuildStatusService : Service() {
                 runCatching { startForeground(NOTIF_ID, notification) }
             }
         } else {
-            startForeground(NOTIF_ID, notification)
+            runCatching { startForeground(NOTIF_ID, notification) }
         }
     }
 
     private fun updateNotification(contentText: String) {
         val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        nm.notify(NOTIF_ID, buildNotification(contentText))
+        runCatching { nm.notify(NOTIF_ID, buildNotification(contentText)) }
     }
 
     private fun ensureChannel() {
@@ -137,8 +146,10 @@ class AioBuildStatusService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(getString(R.string.app_name))
+            .setContentTitle("AIO is running in the background")
             .setContentText(focusingOn.take(160))
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setShowWhen(true)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -148,13 +159,15 @@ class AioBuildStatusService : Service() {
 
     private fun stopSelfCleanly() {
         syncJob?.cancel()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
         }
-        stopSelf()
+        runCatching { stopSelf() }
     }
 
     override fun onDestroy() {

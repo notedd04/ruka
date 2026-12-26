@@ -215,14 +215,6 @@ fun CalmSettingsHomeList(
         item {
             CalmSettingsGroup(header = "Account") {
                 CalmSettingsRow(
-                    title = "Sign-in and profile",
-                    icon = Icons.Rounded.Person,
-                    showChevron = true,
-                    testTag = "settings_row_signin",
-                    onClick = { onOpenRoute(SettingsSubRoute.SIGN_IN) }
-                )
-                CalmRowDivider()
-                CalmSettingsRow(
                     title = "Gemini connection",
                     icon = Icons.Rounded.AutoAwesome,
                     badgeText = geminiConnectionBadge,
@@ -444,6 +436,23 @@ fun CalmSettingsHomeList(
                         onClick = { confirmSignOut = true }
                     )
                 }
+            }
+        }
+
+        item {
+            Spacer(Modifier.height(20.dp))
+            androidx.compose.foundation.layout.Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "AIO Mobile v${com.example.BuildConfig.VERSION_NAME} (${com.example.BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.testTag("settings_app_version_footer")
+                )
             }
         }
     }
@@ -759,15 +768,17 @@ fun GeminiConnectionSubScreen(
                             }
                             if (accounts.isNotEmpty()) CalmRowDivider()
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = { launchWebSignIn(null) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("gemini_add_account_button")
-                                ) {
-                                    Text("Add account")
+                                if (accounts.isNotEmpty()) {
+                                    Button(
+                                        onClick = { launchWebSignIn(null) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("gemini_add_account_button")
+                                    ) {
+                                        Text("Add account")
+                                    }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     TextButton(

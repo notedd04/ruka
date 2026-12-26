@@ -15,9 +15,13 @@ data class ActiveMemorySlice(
     val lastError: String,
     val recentActions: String,
     val activeFilePath: String?,
-    val activeFileHash: String?
+    val activeFileHash: String?,
+    val projectAnchor: String = ""
 ) {
     fun toXmlBlock(): String = buildString {
+        if (projectAnchor.isNotBlank()) {
+            append("<project_anchor>\n").append(projectAnchor.trim()).append("\n</project_anchor>\n\n")
+        }
         append("<project_constitution>\n").append(constitution.trim()).append("\n</project_constitution>\n\n")
         if (memoryIndex.isNotBlank()) {
             append("<memory_index>\n").append(memoryIndex.trim()).append("\n</memory_index>\n\n")
@@ -55,7 +59,7 @@ class ActiveMemorySliceBuilder(
         lastVerbatimError: String = "",
         repoMapTokenBudget: Int = 1024
     ): ActiveMemorySlice = withContext(Dispatchers.IO) {
-        val constitution = memoryBank.loadConstitutionExcerpt(projectId, maxChars = 1_000)
+        val constitution = memoryBank.loadConstitutionExcerpt(projectId, maxChars = 2_000)
         val memoryIndex = memoryBank.loadMemoryIndexBounded(projectId)
         val projectFiles = fileCache.listProjectFiles(projectId)
 
@@ -80,7 +84,7 @@ class ActiveMemorySliceBuilder(
             openFilePaths = openPaths
         )
 
-        val recentPatches = db.patchJournalDao().listRecentForProject(projectId, limit = 6)
+        val recentPatches = db.patchJournalDao().listRecentForProject(projectId, limit = 10)
 
         val activeFilesXml = if (focusEntity != null) {
             renderActiveFileXml(focusEntity, focusKeywords, recentPatches)
@@ -106,6 +110,23 @@ class ActiveMemorySliceBuilder(
             }.orEmpty()
         }
 
+        val entryFile = projectFiles.firstOrNull {
+            val lower = it.path.lowercase()
+            lower.endsWith("index.html") || lower.endsWith("main.html") || lower.endsWith("main.kt") || lower.endsWith("app.tsx")
+        }?.path ?: focusEntity?.path ?: projectFiles.firstOrNull()?.path
+        val projectAnchor = if (projectFiles.isNotEmpty()) {
+            buildString {
+                append("Project: ").append(projectId)
+                    .append(" | Files: ").append(projectFiles.size)
+                if (!entryFile.isNullOrBlank()) append(" | Entry: ").append(entryFile)
+                append('\n')
+                append("Canonical paths: ")
+                append(projectFiles.take(16).joinToString(", ") { it.path })
+                if (projectFiles.size > 16) append(" (+${projectFiles.size - 16} more)")
+                append("\nAnti-drift rule: Preserve existing files, IDs, function names, visual style, and already-working features. Make surgical edits for the user's request instead of rewriting unrelated code or changing architecture unless explicitly asked.")
+            }
+        } else ""
+
         ActiveMemorySlice(
             projectId = projectId,
             constitution = constitution,
@@ -115,7 +136,8 @@ class ActiveMemorySliceBuilder(
             lastError = derivedError,
             recentActions = recentActions,
             activeFilePath = focusEntity?.path,
-            activeFileHash = focusEntity?.contentHash
+            activeFileHash = focusEntity?.contentHash,
+            projectAnchor = projectAnchor
         )
     }
 

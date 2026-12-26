@@ -303,35 +303,39 @@ object DeviceIntentRouter {
                 "open_settings_bluetooth" to """{"type":"open_settings","section":"bluetooth"}"""
             Regex("""^(?:open\s+)?(?:phone|device)\s+settings$|^open\s+settings$""").matches(cmd) ->
                 "open_settings_main" to """{"type":"open_settings","section":"main"}"""
-            Regex("""^(?:set\s+(?:a\s+)?)?timer\s+(?:for\s+)?(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)(?:\s+(?:called|for|named)\s+(.+))?$""").find(cmd) != null -> {
-                val m = Regex("""^(?:set\s+(?:a\s+)?)?timer\s+(?:for\s+)?(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)(?:\s+(?:called|for|named)\s+(.+))?$""").find(cmd)!!
-                val num = (m.groupValues[1].toIntOrNull() ?: 5).coerceAtLeast(1)
-                val unit = m.groupValues[2].lowercase(Locale.ROOT)
-                val secs = when {
-                    unit.startsWith("h") -> num * 3600
-                    unit.startsWith("m") -> num * 60
-                    else -> num
-                }
-                val label = m.groupValues[3].trim().ifBlank { "Timer" }
-                val json = JSONObject().apply {
-                    put("type", "set_timer")
-                    put("seconds", secs)
-                    put("message", label)
-                }.toString()
-                "set_timer" to json
-            }
-            Regex("""^(?:open|launch)\s+([a-z0-9 ._-]{2,32})$""").find(cmd) != null -> {
-                val m = Regex("""^(?:open|launch)\s+([a-z0-9 ._-]{2,32})$""").find(cmd)!!
-                val appName = m.groupValues[1].trim()
-                val json = JSONObject().apply {
-                    put("type", "open_app")
-                    put("app", appName)
-                }.toString()
-                "open_app" to json
-            }
             Regex("""^(?:check\s+)?(?:device\s+health|battery\s+status|phone\s+diagnostics|check\s+ram|check\s+storage)$""").matches(cmd) ->
                 "device_diagnostics" to """{"type":"device_diagnostics"}"""
-            else -> null
+            else -> {
+                val timerMatch = Regex("""^(?:set\s+(?:a\s+)?)?timer\s+(?:for\s+)?(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)(?:\s+(?:called|for|named)\s+(.+))?$""").find(cmd)
+                val openMatch = Regex("""^(?:open|launch)\s+([a-z0-9 ._-]{2,32})$""").find(cmd)
+                when {
+                    timerMatch != null -> {
+                        val num = (timerMatch.groupValues[1].toIntOrNull() ?: 5).coerceAtLeast(1)
+                        val unit = timerMatch.groupValues[2].lowercase(Locale.ROOT)
+                        val secs = when {
+                            unit.startsWith("h") -> num * 3600
+                            unit.startsWith("m") -> num * 60
+                            else -> num
+                        }
+                        val label = timerMatch.groupValues[3].trim().ifBlank { "Timer" }
+                        val json = JSONObject().apply {
+                            put("type", "set_timer")
+                            put("seconds", secs)
+                            put("message", label)
+                        }.toString()
+                        "set_timer" to json
+                    }
+                    openMatch != null -> {
+                        val appName = openMatch.groupValues[1].trim()
+                        val json = JSONObject().apply {
+                            put("type", "open_app")
+                            put("app", appName)
+                        }.toString()
+                        "open_app" to json
+                    }
+                    else -> null
+                }
+            }
         }
     }
 

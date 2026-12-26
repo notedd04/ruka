@@ -258,12 +258,12 @@ object AioStagedCreationEngine {
         val cat = category ?: return ""
         return when (cat) {
             ArtifactCategory.ANIMATION_MOTION -> buildString {
-                append("\n\nCREATIVE DIRECTION (MUSE MOTION 3.0 — ANIMATION):\n")
-                append("- Build ONE self-contained runnable ```html or ```aio file (no project folders, no scaffold, no plan pause).\n")
-                append("- Use zero-import `window.Muse` directly in a plain `<script>` tag (NO `import`, NO `require`, NO `<script src>` / CDN URLs — pre-bundled offline).\n")
-                append("- Validate with `Muse.validate(doc)` and mount `Muse.createPlayer(document.getElementById('stage'), doc, { touch: 'push' })` on a clean cinema-dark `#stage` (one brush, one fill, one main movement, matching `id` morphs across scenes, subject-authentic palette).\n")
-                append("- Skip fake app headers/nav bars — AIO's native Motion Stage viewer provides Play/Pause/Restart/Next Scene/Export SVG.\n")
-                append("- Reply with one concise sentence introducing the piece, ONE complete runnable ```html (or ```aio) fence, and no workflow boilerplate.")
+                append("\n\nCREATIVE DIRECTION (MOTION & ANIMATION):\n")
+                append("- Build ONE self-contained runnable ```html file with `<!-- @kind motion -->` or `<meta name=\"aio-kind\" content=\"motion\">` (no project folders, no scaffold, no plan pause).\n")
+                append("- Pick the RIGHT real offline engine: use **pure HTML5 `<canvas>` 2D** (`requestAnimationFrame` beat-by-beat timeline, DPR-scaled) for custom narrative stories, characters, animals, props, bending/stretching/launching physics, or camera travel; use **zero-import `window.Muse`** (pre-bundled offline, NO `import`/`require`/`<script src>`) for living-ink graphic posters, kinetic typography, geometric SVG morph loops, or 3D solids (`torus|knot|sphere|ribbon|wave|vase`).\n")
+                append("- Choreograph EVERY beat, object, and visual gag in the user's prompt in exact order; listen to `aio:motion-play`/`aio:motion-pause`/`aio:motion-restart` (or mount `Muse.createPlayer`) and skip fake app headers/nav bars.\n")
+                append("- NEVER mention nonexistent engines or unbundled libraries, and NEVER tell the user to copy/paste HTML — AIO runs the ```html fence directly in its Motion Stage viewer.\n")
+                append("- Reply with one concise sentence introducing the piece and ONE complete runnable ```html fence.")
             }
             ArtifactCategory.GAME, ArtifactCategory.THREE_D_MODEL -> buildString {
                 append("\n\nCREATIVE DIRECTION (${cat.label.uppercase()}):\n")
@@ -674,9 +674,9 @@ object AioStagedCreationEngine {
             }
             ArtifactCategory.ANIMATION_MOTION -> {
                 append("\nHARD MOTION REQUIREMENTS:\n")
-                append("1. Uses zero-import `window.Muse` (`Muse.validate(doc)` + `Muse.createPlayer(stage, doc, { touch: 'push' })`) auto-playing cleanly on frame 1 (no broken imports or CDN tags).\n")
-                append("2. Authentic palette + custom SVG `path`/shapes/3D solids + cohesive motion (matching `id` morphs, `keys`, `fx`, transitions) — never copy demo presets.\n")
-                append("3. Clean cinema `#stage` with zero fake app headers/nav chrome (AIO's native Motion Stage viewer owns Play/Pause/Restart/Next Scene/Export SVG).\n")
+                append("1. Auto-plays smoothly on frame 1 using a real offline engine: pure DPR-scaled HTML5 `<canvas>` 2D (`requestAnimationFrame` timeline) for custom narrative/character/physics/camera scenes, OR zero-import `window.Muse` (`Muse.validate(doc)` + `Muse.createPlayer`) for living-ink graphic/kinetic-type/geometric-morph loops.\n")
+                append("2. Executes EVERY specific beat, object, and action requested by the user — never substitute unrelated blobs, knots, or demo presets, and never reference nonexistent engines or ask the user to copy HTML.\n")
+                append("3. Clean full-bleed motion stage (`<!-- @kind motion -->`, zero fake app headers/nav chrome) wired to `aio:motion-play`/`aio:motion-pause`/`aio:motion-restart` (or `window.__aioMusePlayer`).\n")
                 append("4. Never ship a static image labeled as animation.\n")
             }
             else -> Unit

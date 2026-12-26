@@ -80,34 +80,34 @@ fun GitHubReleaseCelebrationDialog(
 
     LaunchedEffect(Unit) {
         entered = true
-        confettiProgress.animateTo(1f, tween(durationMillis = 720, easing = FastOutSlowInEasing))
+        confettiProgress.animateTo(1f, tween(durationMillis = 460, easing = FastOutSlowInEasing))
     }
     LaunchedEffect(Unit) {
-        checkProgress.animateTo(1f, tween(durationMillis = 480, delayMillis = 120, easing = FastOutSlowInEasing))
+        checkProgress.animateTo(1f, tween(durationMillis = 280, delayMillis = 60, easing = FastOutSlowInEasing))
     }
 
     val haloScale by animateFloatAsState(
-        targetValue = if (entered) 1f else 0.65f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+        targetValue = if (entered) 1f else 0.85f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
         label = "release_halo_scale"
     )
 
     Dialog(onDismissRequest = onDismiss) {
         AnimatedVisibility(
             visible = entered,
-            enter = fadeIn(tween(220)) + scaleIn(
-                initialScale = 0.84f,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+            enter = fadeIn(tween(130)) + scaleIn(
+                initialScale = 0.92f,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
             ),
-            exit = fadeOut() + scaleOut()
+            exit = fadeOut(tween(90)) + scaleOut(targetScale = 0.94f)
         ) {
             val primaryColor = MaterialTheme.colorScheme.primary
             val tertiaryColor = MaterialTheme.colorScheme.tertiary
             val onPrimary = MaterialTheme.colorScheme.onPrimary
             Surface(
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 8.dp,
+                tonalElevation = 0.dp,
                 border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.35f)),
                 modifier = Modifier
                     .fillMaxWidth()

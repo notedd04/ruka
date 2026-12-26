@@ -198,10 +198,10 @@ fun FloatingCallTray(
             targetState = form,
             transitionSpec = {
                 if (reducedMotionEnabled) {
-                    fadeIn(tween(180)) togetherWith fadeOut(tween(160))
+                    fadeIn(tween(110)) togetherWith fadeOut(tween(90))
                 } else {
-                    (fadeIn(tween(220)) + scaleIn(tween(240), initialScale = 0.92f)) togetherWith
-                        (fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.94f))
+                    (fadeIn(tween(130)) + scaleIn(tween(140), initialScale = 0.95f)) togetherWith
+                        (fadeOut(tween(100)) + scaleOut(tween(100), targetScale = 0.96f))
                 }
             },
             label = "floating_call_tray_morph"
@@ -300,8 +300,8 @@ fun FloatingCallTray(
 
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
-                            shadowElevation = 6.dp,
-                            shape = RoundedCornerShape(28.dp),
+                            shadowElevation = 2.dp,
+                            shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -453,8 +453,8 @@ fun FloatingCallTray(
                 CallTrayForm.PEEK -> {
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        shadowElevation = 6.dp,
-                        shape = RoundedCornerShape(22.dp),
+                        shadowElevation = 2.dp,
+                        shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()

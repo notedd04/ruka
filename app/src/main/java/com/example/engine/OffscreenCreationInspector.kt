@@ -301,6 +301,16 @@ object OffscreenCreationInspector {
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 if (!pageReady.isCompleted) pageReady.complete(Unit)
                             }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: android.webkit.RenderProcessGoneDetail?
+                            ): Boolean {
+                                errors.add("WebView renderer exited during offscreen inspection")
+                                if (!pageReady.isCompleted) pageReady.complete(Unit)
+                                runCatching { view?.destroy() }
+                                return true
+                            }
                         }
                     }
 

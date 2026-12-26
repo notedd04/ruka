@@ -105,6 +105,8 @@ import com.example.ui.components.ErrorBanner
 import com.example.ui.components.OffloadedTaskCard
 import com.example.ui.components.StudioCard
 import com.example.ui.components.SyncSheetSystemBars
+import com.example.ui.theme.EditorialGreenDark
+import com.example.ui.theme.EditorialGreenLight
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
@@ -589,7 +591,7 @@ fun GoogleWorkspaceHubCard(
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = onClearActionMessage, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onClearActionMessage, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Outlined.Close, contentDescription = "Dismiss message", modifier = Modifier.size(16.dp))
                         }
                     }
@@ -662,7 +664,7 @@ fun GoogleWorkspaceHubCard(
                         enabled = isOnline,
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
-                            .heightIn(min = 36.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("settings_drive_backup_btn")
                     ) {
                         Icon(Icons.Outlined.Backup, null, Modifier.size(16.dp))
@@ -693,7 +695,7 @@ fun GoogleWorkspaceHubCard(
                         },
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
-                            .heightIn(min = 36.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("settings_signout_btn")
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.Logout, null, Modifier.size(16.dp))
@@ -716,7 +718,7 @@ fun GoogleWorkspaceHubCard(
                     },
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
-                        .heightIn(min = 36.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("settings_local_backup_btn")
                 ) {
                     Icon(Icons.Outlined.Download, null, Modifier.size(16.dp))
@@ -727,7 +729,7 @@ fun GoogleWorkspaceHubCard(
                     onClick = { restoreLocalBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
-                        .heightIn(min = 36.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("settings_local_restore_btn")
                 ) {
                     Icon(Icons.Outlined.FileOpen, null, Modifier.size(16.dp))
@@ -744,7 +746,7 @@ fun GoogleWorkspaceHubCard(
                     },
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
-                        .heightIn(min = 36.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("settings_share_backup_btn")
                 ) {
                     Icon(Icons.Outlined.Share, null, Modifier.size(16.dp))
@@ -1160,20 +1162,21 @@ fun RemoteComputeHubCard(
                                     }
                                 }
                                 if (repoStatus.syncedSecretNames.isNotEmpty()) {
+                                    val secretOkColor = if (LocalAioVisualTokens.current.isDark) EditorialGreenDark else EditorialGreenLight
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         repoStatus.syncedSecretNames.forEach { secretName ->
                                             Surface(
-                                                color = Color(0xFF34D399).copy(alpha = 0.14f),
+                                                color = secretOkColor.copy(alpha = 0.14f),
                                                 shape = RoundedCornerShape(999.dp)
                                             ) {
                                                 Text(
                                                     text = secretName,
                                                     fontFamily = JetBrainsMonoFamily,
                                                     fontSize = 9.5.sp,
-                                                    color = Color(0xFF34D399),
+                                                    color = secretOkColor,
                                                     maxLines = 1,
                                                     softWrap = false,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1190,8 +1193,9 @@ fun RemoteComputeHubCard(
                             val isBooting = cs.state.contains("start", ignoreCase = true) ||
                                 cs.state.contains("rebuild", ignoreCase = true) ||
                                 cs.state.contains("provision", ignoreCase = true)
+                            val activeGreen = if (LocalAioVisualTokens.current.isDark) EditorialGreenDark else EditorialGreenLight
                             val badgeColor = when {
-                                isActive -> Color(0xFF34D399)
+                                isActive -> activeGreen
                                 isBooting -> MaterialTheme.colorScheme.primary
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
@@ -1562,7 +1566,7 @@ fun GoogleAccountEcosystemSheet(
                                 }
                             },
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.heightIn(min = 36.dp)
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.AutoMirrored.Outlined.Logout, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -1588,7 +1592,7 @@ fun GoogleAccountEcosystemSheet(
                             onAuthError = { authError = it }
                         )
                     },
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -1604,7 +1608,7 @@ fun GoogleAccountEcosystemSheet(
             if (!isOnline) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1623,7 +1627,7 @@ fun GoogleAccountEcosystemSheet(
                     Button(
                         onClick = onRequestWorkspaceConsent,
                         enabled = isOnline,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("Grant Drive, Calendar & Gmail")
@@ -1633,7 +1637,7 @@ fun GoogleAccountEcosystemSheet(
                     OutlinedButton(
                         onClick = onBackupWorkspacesToDrive,
                         enabled = isOnline,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("Back up to Drive")
@@ -1644,7 +1648,7 @@ fun GoogleAccountEcosystemSheet(
                         onDismiss()
                         onOpenComputeTab()
                     },
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Open Remote Compute Hub")

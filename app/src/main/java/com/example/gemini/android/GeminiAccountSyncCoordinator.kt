@@ -109,6 +109,7 @@ class GeminiAccountSyncCoordinator(
             var latestChoiceId = binding.lastChoiceId
             val baseTime = (localMessages.lastOrNull()?.createdAtMillis ?: System.currentTimeMillis()) + 1L
 
+            val syncedModelId = webClient.models().firstOrNull()?.id?.takeIf { it.isNotBlank() } ?: "gemini-4-hydrogen"
             remoteTurns.forEachIndexed { idx, turn ->
                 val roleNorm = if (turn.isUser) "user" else "assistant"
                 val content = turn.text.trim()
@@ -122,8 +123,8 @@ class GeminiAccountSyncCoordinator(
                                 role = roleNorm,
                                 content = content,
                                 providerId = "gemini",
-                                modelId = "gemini-web",
-                                actualModelUsed = "gemini-web",
+                                modelId = syncedModelId,
+                                actualModelUsed = syncedModelId,
                                 createdAtMillis = baseTime + idx * 10L
                             )
                         )
@@ -196,12 +197,14 @@ class GeminiAccountSyncCoordinator(
 
         val now = System.currentTimeMillis()
         val newConvId = UUID.randomUUID().toString()
+        val webClient = geminiClient as? WebSessionGeminiClient
+        val importedModelId = webClient?.models()?.firstOrNull()?.id?.takeIf { it.isNotBlank() } ?: "gemini-4-hydrogen"
         val conv = ConversationEntity(
             id = newConvId,
             workspaceId = workspaceId,
             title = remoteTitle.ifBlank { "Imported Gemini Chat" },
             providerId = "gemini",
-            modelId = "gemini-web",
+            modelId = importedModelId,
             createdAtMillis = now,
             updatedAtMillis = now
         )
@@ -209,7 +212,6 @@ class GeminiAccountSyncCoordinator(
 
         var lastRespId = ""
         var lastChoiceId = ""
-        val webClient = geminiClient as? WebSessionGeminiClient
         if (webClient != null) {
             val turns = runCatching {
                 webClient.fetchRemoteChatHistory(
@@ -229,8 +231,8 @@ class GeminiAccountSyncCoordinator(
                             role = roleNorm,
                             content = content,
                             providerId = "gemini",
-                            modelId = "gemini-web",
-                            actualModelUsed = "gemini-web",
+                            modelId = importedModelId,
+                            actualModelUsed = importedModelId,
                             createdAtMillis = now + idx * 10L
                         )
                     )

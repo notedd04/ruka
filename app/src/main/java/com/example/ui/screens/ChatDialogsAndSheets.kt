@@ -210,10 +210,30 @@ fun HistoryAndCompareSheet(
     val scope = rememberCoroutineScope()
     val webAccounts by container.webSessionVault.accounts.collectAsState()
     val prefsState by container.preferencesStore.preferences.collectAsState(initial = com.example.data.local.AppPreferences())
-    val activeWebAcct = webAccounts.firstOrNull { it.state == com.example.gemini.protocol.WebAccountState.ACTIVE } ?: webAccounts.firstOrNull()
+    val activeWebAcct = webAccounts.firstOrNull { it.id == prefsState.activeWebAccountId }
+        ?: webAccounts.firstOrNull { it.state == com.example.gemini.protocol.WebAccountState.ACTIVE }
+        ?: webAccounts.firstOrNull()
     var remoteChats by remember { mutableStateOf<List<com.example.gemini.protocol.RemoteChatSummary>>(emptyList()) }
     var loadingRemote by remember { mutableStateOf(false) }
     var importingRemoteId by remember { mutableStateOf<String?>(null) }
+
+    fun refreshRemoteChats(errorMessage: String, keepExistingOnError: Boolean) {
+        val acct = activeWebAcct ?: return
+        loadingRemote = true
+        scope.launch {
+            try {
+                remoteChats = container.geminiAccountSyncCoordinator.fetchRemoteChatList(
+                    account = com.example.gemini.protocol.AccountRef(id = acct.id, label = acct.label),
+                    geminiClient = container.webSessionClient
+                ).getOrElse {
+                    Toast.makeText(context, errorMessage, Toast.LENGTH_SHORT).show()
+                    if (keepExistingOnError) remoteChats else emptyList()
+                }
+            } finally {
+                loadingRemote = false
+            }
+        }
+    }
 
     var sheetTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0: Threads, 1: From Gemini, 2: Compare
     var historyQuery by remember { mutableStateOf("") }
@@ -226,21 +246,7 @@ fun HistoryAndCompareSheet(
 
     LaunchedEffect(sheetTab, activeWebAcct?.id) {
         if (sheetTab == 1 && activeWebAcct != null && remoteChats.isEmpty()) {
-            loadingRemote = true
-            try {
-                remoteChats = container.geminiAccountSyncCoordinator.fetchRemoteChatList(
-                    account = com.example.gemini.protocol.AccountRef(
-                        id = activeWebAcct.id,
-                        label = activeWebAcct.label
-                    ),
-                    geminiClient = container.webSessionClient
-                ).getOrElse {
-                    Toast.makeText(context, "Could not load Gemini chats right now.", Toast.LENGTH_SHORT).show()
-                    emptyList()
-                }
-            } finally {
-                loadingRemote = false
-            }
+            refreshRemoteChats("Could not load Gemini chats right now.", keepExistingOnError = false)
         }
     }
 
@@ -380,23 +386,7 @@ fun HistoryAndCompareSheet(
                         )
                         Button(
                             onClick = {
-                                loadingRemote = true
-                                scope.launch {
-                                    try {
-                                        remoteChats = container.geminiAccountSyncCoordinator.fetchRemoteChatList(
-                                            account = com.example.gemini.protocol.AccountRef(
-                                                id = activeWebAcct.id,
-                                                label = activeWebAcct.label
-                                            ),
-                                            geminiClient = container.webSessionClient
-                                        ).getOrElse {
-                                            Toast.makeText(context, "Could not reach Gemini. Try again.", Toast.LENGTH_SHORT).show()
-                                            emptyList()
-                                        }
-                                    } finally {
-                                        loadingRemote = false
-                                    }
-                                }
+                                refreshRemoteChats("Could not reach Gemini. Try again.", keepExistingOnError = false)
                             },
                             modifier = Modifier
                                 .align(Alignment.CenterHorizontally)
@@ -417,23 +407,7 @@ fun HistoryAndCompareSheet(
                             )
                             TextButton(
                                 onClick = {
-                                    loadingRemote = true
-                                    scope.launch {
-                                        try {
-                                            remoteChats = container.geminiAccountSyncCoordinator.fetchRemoteChatList(
-                                                account = com.example.gemini.protocol.AccountRef(
-                                                    id = activeWebAcct.id,
-                                                    label = activeWebAcct.label
-                                                ),
-                                                geminiClient = container.webSessionClient
-                                            ).getOrElse {
-                                                Toast.makeText(context, "Could not refresh chats.", Toast.LENGTH_SHORT).show()
-                                                remoteChats
-                                            }
-                                        } finally {
-                                            loadingRemote = false
-                                        }
-                                    }
+                                    refreshRemoteChats("Could not refresh chats.", keepExistingOnError = true)
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
@@ -462,7 +436,8 @@ fun HistoryAndCompareSheet(
                                                         ),
                                                         remoteConversationId = remote.conversationId,
                                                         remoteTitle = remote.title,
-                                                        workspaceId = wsId
+                                                        workspaceId = wsId,
+                                                        geminiClient = container.webSessionClient
                                                     )
                                                     val importedConv = conversations.firstOrNull { it.id == localId }
                                                         ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -761,7 +736,10 @@ fun HistoryAndCompareSheet(
                             Text(if (isGenerating) "Running concurrently..." else "Run Across ${compareModels.size} Models")
                         }
                     }
-                    items(compareResults) { (name, response) ->
+                    itemsIndexed(
+                        items = compareResults,
+                        key = { idx, pair -> "${idx}_${pair.first}" }
+                    ) { _, (name, response) ->
                         StudioCard {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
@@ -1467,8 +1445,8 @@ fun UniversalVoiceCallOverlay(
                     )
                     AnimatedVisibility(
                         visible = showTranscript,
-                        enter = fadeIn(tween(180)) + expandVertically(tween(220)),
-                        exit = fadeOut(tween(140)) + shrinkVertically(tween(180))
+                        enter = fadeIn(tween(110)) + expandVertically(tween(140)),
+                        exit = fadeOut(tween(90)) + shrinkVertically(tween(110))
                     ) {
                         val transcriptListState = rememberLazyListState()
                         LaunchedEffect(state.transcriptTurns.size, showTranscript) {
@@ -1479,7 +1457,7 @@ fun UniversalVoiceCallOverlay(
                         Surface(
                             color = colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
                             border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.65f)),
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 440.dp)
@@ -1505,7 +1483,10 @@ fun UniversalVoiceCallOverlay(
                                     contentPadding = PaddingValues(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    items(state.transcriptTurns) { turn ->
+                                    itemsIndexed(
+                                        items = state.transcriptTurns,
+                                        key = { idx, turn -> "${idx}_${turn.isUser}_${turn.text.hashCode()}" }
+                                    ) { _, turn ->
                                         val displayText = if (turn.isUser) turn.text else UniversalVoiceEngine.sanitizeLiveCaption(turn.text).ifBlank { "Done." }
                                         Column(
                                             modifier = Modifier.fillMaxWidth(),

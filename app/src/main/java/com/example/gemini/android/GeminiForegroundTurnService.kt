@@ -118,7 +118,7 @@ class GeminiForegroundTurnService : Service() {
                 val reqId = intent.getStringExtra(EXTRA_REQUEST_ID).orEmpty()
                 val convId = intent.getStringExtra(EXTRA_CONVERSATION_ID).orEmpty()
                 val pendingReq = pendingRequests.remove(reqId)
-                startForegroundSafely(buildOngoingNotification("AIO is working with Gemini", reqId))
+                startForegroundSafely(buildOngoingNotification("Working on your request…", reqId))
 
                 if (pendingReq == null) {
                     if (activeJobs.isEmpty() && activeBuildIds.isEmpty()) stopForegroundAndSelf()
@@ -126,10 +126,10 @@ class GeminiForegroundTurnService : Service() {
                 }
 
                 val job = serviceScope.launch {
-                    val container = AioContainer.getInstance(applicationContext)
-                    val client = container.geminiClientFactory.clientFor(pendingReq.mode)
-                    client.init(pendingReq.account)
                     try {
+                        val container = AioContainer.getInstance(applicationContext)
+                        val client = container.geminiClientFactory.clientFor(pendingReq.mode)
+                        client.init(pendingReq.account)
                         client.send(pendingReq.sendRequest).collect { ev ->
                             _events.emit(TurnServiceEvent(reqId, convId, ev))
                             when (ev) {
@@ -138,7 +138,7 @@ class GeminiForegroundTurnService : Service() {
                                     if (!isAppInForeground) {
                                         postCompletionNotification(
                                             conversationId = convId,
-                                            title = "Gemini finished replying",
+                                            title = "AIO finished working",
                                             preview = ev.finalText.take(120)
                                         )
                                     }
@@ -147,13 +147,36 @@ class GeminiForegroundTurnService : Service() {
                                     if (!isAppInForeground) {
                                         postCompletionNotification(
                                             conversationId = convId,
-                                            title = "Gemini needs attention",
+                                            title = "AIO needs attention",
                                             preview = ev.message.take(120)
                                         )
                                     }
                                 }
                                 else -> Unit
                             }
+                        }
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        val errMsg = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "Background request interrupted."
+                        runCatching {
+                            _events.emit(
+                                TurnServiceEvent(
+                                    reqId,
+                                    convId,
+                                    GeminiEvent.Error(
+                                        com.example.gemini.protocol.GeminiErrorCode.NETWORK,
+                                        errMsg
+                                    )
+                                )
+                            )
+                        }
+                        if (!isAppInForeground) {
+                            postCompletionNotification(
+                                conversationId = convId,
+                                title = "AIO needs attention",
+                                preview = errMsg.take(120)
+                            )
                         }
                     } finally {
                         activeJobs.remove(reqId)
@@ -191,7 +214,7 @@ class GeminiForegroundTurnService : Service() {
             }.getOrDefault(false)
             if (!started) runCatching { startForeground(ONGOING_NOTIF_ID, notification) }
         } else {
-            startForeground(ONGOING_NOTIF_ID, notification)
+            runCatching { startForeground(ONGOING_NOTIF_ID, notification) }
         }
     }
 
@@ -201,7 +224,7 @@ class GeminiForegroundTurnService : Service() {
         runCatching {
             nm.notify(
                 ONGOING_NOTIF_ID,
-                buildOngoingNotification(status.ifBlank { "AIO is working with Gemini" }, reqId, isBuildLoop = isBuildLoop)
+                buildOngoingNotification(status.ifBlank { "Working in the background…" }, reqId, isBuildLoop = isBuildLoop)
             )
         }
     }
@@ -227,8 +250,10 @@ class GeminiForegroundTurnService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ONGOING)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(if (isBuildLoop) "AIO is building your project" else "AIO is working with Gemini")
+            .setContentTitle(if (isBuildLoop) "AIO is building in the background" else "AIO is running in the background")
             .setContentText(status.take(140))
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setShowWhen(true)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -269,10 +294,10 @@ class GeminiForegroundTurnService : Service() {
                 nm.createNotificationChannel(
                     NotificationChannel(
                         CHANNEL_ONGOING,
-                        "Active Gemini Turns",
+                        "AIO Background Activity",
                         NotificationManager.IMPORTANCE_LOW
                     ).apply {
-                        description = "Keeps Gemini replies running while AIO is in the background"
+                        description = "Shows when AIO is working or building in the background"
                         setShowBadge(false)
                     }
                 )
@@ -281,10 +306,10 @@ class GeminiForegroundTurnService : Service() {
                 nm.createNotificationChannel(
                     NotificationChannel(
                         CHANNEL_DONE,
-                        "Gemini Reply Complete",
+                        "AIO Task Updates",
                         NotificationManager.IMPORTANCE_DEFAULT
                     ).apply {
-                        description = "Notifies when a background Gemini reply finishes"
+                        description = "Notifies when a background AIO task finishes"
                     }
                 )
             }
@@ -292,13 +317,15 @@ class GeminiForegroundTurnService : Service() {
     }
 
     private fun stopForegroundAndSelf() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
         }
-        stopSelf()
+        runCatching { stopSelf() }
     }
 
     data class PendingTurn(

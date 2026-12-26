@@ -89,7 +89,7 @@ fun GeminiMediaPlayerCard(
             modifier = modifier
                 .fillMaxWidth()
                 .testTag("gemini_media_image_card"),
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(8.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
@@ -303,7 +303,7 @@ fun GeminiMediaPlayerCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("gemini_media_audio_card"),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, if (audioFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant)
     ) {

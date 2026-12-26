@@ -85,7 +85,7 @@ fun CalmSettingsGroup(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(8.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
@@ -261,7 +261,8 @@ fun CalmStatusBadge(
     }
     Surface(
         modifier = modifier.semantics { contentDescription = text },
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(4.dp),
+        border = BorderStroke(0.75.dp, fgColor.copy(alpha = 0.28f)),
         color = bgColor
     ) {
         Text(
@@ -320,7 +321,7 @@ fun CalmEmptyState(
                 Spacer(Modifier.height(4.dp))
                 Button(
                     onClick = onAction,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(6.dp),
                     modifier = Modifier
                         .defaultMinSize(minHeight = 48.dp)
                         .let { if (actionTestTag != null) it.testTag(actionTestTag) else it }
@@ -349,7 +350,7 @@ fun CalmErrorCard(
         modifier = modifier
             .fillMaxWidth()
             .let { if (testTag != null) it.testTag(testTag) else it },
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -374,7 +375,7 @@ fun CalmErrorCard(
             ) {
                 Button(
                     onClick = onPrimaryAction,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(6.dp),
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
                     Text(primaryActionLabel, maxLines = 1, softWrap = false)
@@ -382,7 +383,7 @@ fun CalmErrorCard(
                 if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
                     OutlinedButton(
                         onClick = onSecondaryAction,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(6.dp),
                         modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text(secondaryActionLabel, maxLines = 1, softWrap = false)

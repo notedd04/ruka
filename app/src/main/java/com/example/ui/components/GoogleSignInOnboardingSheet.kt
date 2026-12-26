@@ -202,7 +202,7 @@ fun GoogleSignInWelcomeScreen(
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -217,7 +217,7 @@ fun GoogleSignInWelcomeScreen(
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Box(
@@ -258,7 +258,7 @@ fun GoogleSignInWelcomeScreen(
                             )
                         },
                         enabled = !isSigningIn && isOnline,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(6.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (tokens.isDark) Color(0xFFF3F4F6) else Color(0xFF111827),
                             contentColor = if (tokens.isDark) Color(0xFF0B0D12) else Color(0xFFFFFFFF)
@@ -296,7 +296,7 @@ fun GoogleSignInWelcomeScreen(
                     TextButton(
                         onClick = onContinueLocal,
                         enabled = !isSigningIn,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(6.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)

@@ -153,7 +153,10 @@ object LegacyHtmlNormalizer {
             lower.contains("muse.direct") ||
             lower.contains("muse.drawcanvas") ||
             lower.contains("aio.motionstage") ||
-            lower.contains("aio.vector.createmotion")
+            lower.contains("aio.vector.createmotion") ||
+            lower.contains("aio:motion-play") ||
+            lower.contains("aio:motion-restart") ||
+            Regex("""@kind\s+motion\b|name=["']aio-kind["'][^>]*content=["']motion["']""").containsMatchIn(lower)
     }
 
     fun buildLegacyBundle(
@@ -242,6 +245,10 @@ object LegacyHtmlNormalizer {
             isRawJsLike -> {
                 val js = CodeSyntaxAuditor.transpileTypeScriptToJs(code)
                 val safeTitle = escapeHtml(effectiveTitleHint.ifBlank { "AIO Creation" })
+                val isRawMuse = BARE_MUSE_IMPORT_REGEX.containsMatchIn(js) ||
+                    MUSE_USAGE_REGEX.containsMatchIn(js) ||
+                    MUSE_REQUIRE_REGEX.containsMatchIn(js)
+                val canvasTag = if (isRawMuse) "" else """<canvas id="app" style="width:100vw;height:100vh;display:block;"></canvas>"""
                 val wrapped = """
                     <!doctype html>
                     <html lang="en">
@@ -252,7 +259,7 @@ object LegacyHtmlNormalizer {
                     </head>
                     <body>
                     <div id="stage" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;"></div>
-                    <canvas id="app" style="width:100vw;height:100vh;display:block;"></canvas>
+                    $canvasTag
                     <script>
                     ${js.replace(Regex("</script", RegexOption.IGNORE_CASE), "<\\/script")}
                     </script>

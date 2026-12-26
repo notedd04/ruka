@@ -126,7 +126,11 @@ class UnifiedGeminiProviderAdapter(
                     AccountRef(id = it.id, label = it.label)
                 }
                 webSessionClient.setActiveAccount(targetActive)
-                val rawModels = webSessionClient.models()
+                var rawModels = webSessionClient.models()
+                if (forceRefresh || rawModels.isEmpty()) {
+                    runCatching { webSessionClient.health() }
+                    rawModels = webSessionClient.models()
+                }
                 val catalogModels = rawModels.map { info ->
                     val caps = buildSet {
                         add(ModelCapability.TEXT)
@@ -230,9 +234,10 @@ class UnifiedGeminiProviderAdapter(
         val mediaItems = mutableListOf<GeminiMediaItem>()
         var finalHandle = ConversationHandle()
 
-        // Prepare attachments for web upload if present
+        // Prepare attachments for web upload (reusing cached remoteResourceId when unchanged)
         val uploadedRefs = mutableListOf<AttachmentRef>()
         val failedAttachmentNames = mutableListOf<String>()
+        val nowAttachMs = System.currentTimeMillis()
         for (att in request.attachments) {
             val bytes = att.bytes ?: att.bitmap?.let { bmp ->
                 val stream = ByteArrayOutputStream()
@@ -240,12 +245,16 @@ class UnifiedGeminiProviderAdapter(
                 stream.toByteArray()
             }
             if (bytes != null && bytes.isNotEmpty()) {
-                val ref = webSessionClient.uploadFileForChat(
-                    fileName = att.name.ifBlank { "attachment.png" },
-                    mimeType = att.mimeType.ifBlank { "image/png" },
+                val safeName = att.name.ifBlank { "attachment.png" }
+                val safeMime = att.mimeType.ifBlank { "image/png" }
+                val cacheKey = buildAttachmentCacheKey(activeAcct.id, safeName, safeMime, bytes)
+                val cached = getCachedAttachment(cacheKey, nowAttachMs)
+                val ref = cached ?: webSessionClient.uploadFileForChat(
+                    fileName = safeName,
+                    mimeType = safeMime,
                     bytes = bytes,
                     accountId = activeAcct.id
-                )
+                )?.also { putCachedAttachment(cacheKey, it, nowAttachMs) }
                 if (ref != null) {
                     uploadedRefs.add(ref)
                 } else {
@@ -265,10 +274,9 @@ class UnifiedGeminiProviderAdapter(
         val resolvedConvId = request.conversationId.ifBlank {
             request.taskIntent.takeIf { it.startsWith("conv_") }.orEmpty()
         }
-        val isInternalToolRound = request.messages.lastOrNull()?.let {
-            it.role == "tool" || it.toolResults.isNotEmpty()
-        } == true
-        val binding = if (resolvedConvId.isNotBlank() && !isInternalToolRound) {
+        // Keep the linked remote Gemini conversation even during internal tool rounds so
+        // AIO does not spawn orphaned duplicate threads on gemini.google.com.
+        val binding = if (resolvedConvId.isNotBlank()) {
             syncCoordinator?.getBinding(resolvedConvId, activeAcct.id)
         } else null
 
@@ -292,11 +300,10 @@ class UnifiedGeminiProviderAdapter(
             }
         }.trim()
 
-        // Build a Gemini-Web-friendly prompt: avoid verbose boilerplate while preserving memory, skills,
-        // and exact parameter schemas for active tools.
+        // Build a Gemini-Web-friendly prompt: preserve memory slice, project anchor, active skills,
+        // and exact parameter schemas across BOTH initial and bound follow-up turns.
         fun buildPrompt(useBinding: Boolean): String = buildString {
             val lastMsg = request.messages.lastOrNull()?.let(::formatTurnForWeb).orEmpty()
-            val isPlanPrompt = false
             val toolsActive = !request.toolsSchemaJson.isNullOrBlank()
             if (!useBinding) {
                 val adaptedSystem = adaptSystemPromptForWebSession(
@@ -324,15 +331,21 @@ class UnifiedGeminiProviderAdapter(
                     }
                     append("\n")
                 }
-            } else if (toolsActive) {
-                val followUpTools = buildCompactToolSignatureList(request.toolsSchemaJson, maxLen = 900)
-                append("Follow-up note: Keep animations, motion graphics, and single-file games as one complete ```aio or ```html block with no project folder. Only emit <tool_call name=\"TOOL_NAME\">{\"arg\":\"val\"}</tool_call> when inspecting/editing an existing project or updating your checklist (todo_write)")
-                if (followUpTools.isNotBlank()) {
-                    append(" [tools: ").append(followUpTools).append("]")
-                }
-                append(". Never emit raw [cite:] tags or google.com/search links.\n\n")
             } else {
-                append("Follow-up note: Answer directly in clean markdown or runnable code. Do NOT emit XML tool calls, plan approval blocks, raw [cite:] tags, or googleusercontent/google.com/search links.\n\n")
+                val deltaContext = extractFollowUpDeltaContext(request.systemPrompt)
+                if (deltaContext.isNotBlank()) {
+                    append(deltaContext).append("\n\n")
+                }
+                if (toolsActive) {
+                    val followUpTools = buildCompactToolSignatureList(request.toolsSchemaJson, maxLen = 1_100)
+                    append("Follow-up note: Continue naturally with full project continuity. Only emit <tool_call name=\"TOOL_NAME\">{\"arg\":\"val\"}</tool_call> when inspecting/editing project files, running verification, or updating checklist (todo_write)")
+                    if (followUpTools.isNotBlank()) {
+                        append(" [tools: ").append(followUpTools).append("]")
+                    }
+                    append(". For standalone animations, motion graphics, or single-file games, output one complete ```aio or ```html block with no project folder. Never invent nonexistent engines, emit raw [cite:] tags, or google.com/search links.\n\n")
+                } else {
+                    append("Follow-up note: Answer directly in clean markdown or runnable code. Do NOT emit XML tool calls, plan approval blocks, raw [cite:] tags, or googleusercontent/google.com/search links.\n\n")
+                }
             }
             if (failedAttachmentNames.isNotEmpty()) {
                 append("[Attachment Notice: Could not upload binary file(s) ${failedAttachmentNames.joinToString(", ")} to Gemini Web.]\n\n")
@@ -554,14 +567,8 @@ class UnifiedGeminiProviderAdapter(
             "<user_memory>" + rawSystemPrompt.substringAfter("<user_memory>")
                 .substringBefore("</user_memory>") + "</user_memory>"
         } else ""
-        val activeSlice = if (rawSystemPrompt.contains("<active_memory_slice>", ignoreCase = true)) {
-            ("<active_memory_slice>" + rawSystemPrompt.substringAfter("<active_memory_slice>")
-                .substringBefore("</active_memory_slice>") + "</active_memory_slice>").take(2_400)
-        } else ""
-        val domainSkills = if (rawSystemPrompt.contains("<domain_skills>", ignoreCase = true)) {
-            ("<domain_skills>" + rawSystemPrompt.substringAfter("<domain_skills>")
-                .substringBefore("</domain_skills>") + "</domain_skills>").take(1_600)
-        } else ""
+        val activeSlice = extractTaggedBlock(rawSystemPrompt, "active_memory_slice", 4_500)
+        val domainSkills = extractTaggedBlock(rawSystemPrompt, "domain_skills", 3_200)
 
         val compactToolList = if (toolsActive && !toolsSchemaJson.isNullOrBlank()) {
             buildCompactToolSignatureList(toolsSchemaJson, maxLen = 1_600)
@@ -622,5 +629,70 @@ class UnifiedGeminiProviderAdapter(
                 }
             }.joinToString(", ").take(maxLen)
         }.getOrDefault("")
+    }
+
+    private fun extractTaggedBlock(source: String, tag: String, maxChars: Int): String {
+        val openTag = "<$tag>"
+        val closeTag = "</$tag>"
+        val start = source.indexOf(openTag, ignoreCase = true)
+        if (start < 0) return ""
+        val end = source.indexOf(closeTag, startIndex = start + openTag.length, ignoreCase = true)
+        val body = if (end > start) {
+            source.substring(start, end + closeTag.length)
+        } else {
+            source.substring(start)
+        }
+        return if (body.length <= maxChars) body else {
+            val head = body.take((maxChars - closeTag.length - 12).coerceAtLeast(120))
+            val cut = head.lastIndexOf('\n').takeIf { it > head.length / 2 } ?: head.length
+            head.substring(0, cut) + "\n...[trimmed]\n" + closeTag
+        }
+    }
+
+    private fun extractFollowUpDeltaContext(rawSystemPrompt: String): String {
+        if (rawSystemPrompt.isBlank()) return ""
+        val activeSlice = extractTaggedBlock(rawSystemPrompt, "active_memory_slice", 3_600)
+        val domainSkills = extractTaggedBlock(rawSystemPrompt, "domain_skills", 2_400)
+        return buildString {
+            if (activeSlice.isNotBlank()) append(activeSlice)
+            if (domainSkills.isNotBlank()) {
+                if (isNotEmpty()) append("\n")
+                append(domainSkills)
+            }
+        }.trim()
+    }
+
+    private data class CachedAttachmentEntry(val ref: AttachmentRef, val cachedAtMs: Long)
+
+    private val attachmentCache = object : LinkedHashMap<String, CachedAttachmentEntry>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedAttachmentEntry>?): Boolean =
+            size > 32
+    }
+
+    private fun buildAttachmentCacheKey(accountId: String, name: String, mime: String, bytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        return "$accountId|$name|$mime|$hex"
+    }
+
+    private fun getCachedAttachment(key: String, nowMs: Long): AttachmentRef? {
+        synchronized(attachmentCache) {
+            val entry = attachmentCache[key] ?: return null
+            if (nowMs - entry.cachedAtMs > ATTACHMENT_CACHE_TTL_MS) {
+                attachmentCache.remove(key)
+                return null
+            }
+            return entry.ref
+        }
+    }
+
+    private fun putCachedAttachment(key: String, ref: AttachmentRef, nowMs: Long) {
+        synchronized(attachmentCache) {
+            attachmentCache[key] = CachedAttachmentEntry(ref, nowMs)
+        }
+    }
+
+    companion object {
+        private const val ATTACHMENT_CACHE_TTL_MS = 60L * 60L * 1000L
     }
 }

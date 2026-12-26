@@ -29,12 +29,12 @@ class AioAgentForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             onStopRequested?.invoke()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            runCatching { stopSelf() }
             return START_NOT_STICKY
         }
-        val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "AIO Build Running" }
-        val detail = intent?.getStringExtra(EXTRA_DETAIL).orEmpty().ifBlank { "Checkpoints saved automatically" }
+        val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "AIO is working in the background" }
+        val detail = intent?.getStringExtra(EXTRA_DETAIL).orEmpty().ifBlank { "Building your project · checkpoints saved" }
         val notification = buildNotification(title, detail)
         val started = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -53,9 +53,9 @@ class AioAgentForegroundService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         // Android 15/16 dataSync time-limit reached: trigger safe checkpoint persistence & stop cleanly.
-        onTimeoutHandoff?.invoke()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf(startId)
+        runCatching { onTimeoutHandoff?.invoke() }
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching { stopSelf(startId) }
     }
 
     private fun buildNotification(title: String, detail: String): Notification {

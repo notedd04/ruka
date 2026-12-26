@@ -65,7 +65,7 @@ enum class StudioIconKind {
 fun NeumorphicGlassIconBadge(
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
-    cornerRadius: Dp = 14.dp,
+    cornerRadius: Dp = 8.dp,
     highlighted: Boolean = false,
     costume: IconCostume = LocalIconCostume.current,
     studioIconKind: StudioIconKind? = null,
@@ -94,9 +94,9 @@ fun NeumorphicGlassIconBadge(
     val shape = RoundedCornerShape(cornerRadius)
     val shadowElev = when {
         !extended -> 0.dp
-        costume == IconCostume.STEALTH_MATTE -> 3.dp
-        highlighted -> 10.dp
-        else -> 6.dp
+        costume == IconCostume.STEALTH_MATTE -> 0.dp
+        highlighted -> 4.dp
+        else -> 2.dp
     }
 
     Box(
@@ -264,7 +264,7 @@ fun NeumorphicGlassIconBadge(
             drawRoundRect(
                 brush = rimBrush,
                 cornerRadius = cr,
-                style = Stroke(width = if (highlighted) 1.65.dp.toPx() else strokePx)
+                style = Stroke(width = if (highlighted) 1.4.dp.toPx() else 1.dp.toPx())
             )
         }
 
@@ -309,33 +309,33 @@ fun AioStudioIcon(
 
     Canvas(modifier = modifier) {
         val d = size.minDimension
-        val shadowOffset = (d * 0.048f).coerceAtLeast(0.85.dp.toPx())
-        val strokeW = (d * 0.106f).coerceAtLeast(1.75.dp.toPx())
-        val thinW = (strokeW * 0.78f).coerceAtLeast(1.25.dp.toPx())
+        val shadowOffset = (d * 0.032f).coerceAtLeast(0.6.dp.toPx())
+        val strokeW = (d * 0.102f).coerceAtLeast(1.65.dp.toPx())
+        val thinW = (strokeW * 0.76f).coerceAtLeast(1.2.dp.toPx())
 
-        val shadowColor = Color.Black.copy(alpha = if (tokens.isDark) 0.48f else 0.20f)
+        val shadowColor = Color.Black.copy(alpha = if (tokens.isDark) 0.42f else 0.14f)
         val glowColor = accent.copy(
             alpha = when (costume) {
-                IconCostume.GLOWING_PRISM -> 0.42f
-                IconCostume.NEUMORPHIC_GLASS -> 0.24f
-                IconCostume.LIQUID_CHROME -> 0.18f
-                IconCostume.STEALTH_MATTE -> 0.08f
+                IconCostume.GLOWING_PRISM -> 0.30f
+                IconCostume.NEUMORPHIC_GLASS -> 0.14f
+                IconCostume.LIQUID_CHROME -> 0.12f
+                IconCostume.STEALTH_MATTE -> 0.05f
             }
         )
 
         val primaryBrush = Brush.linearGradient(
-            colors = listOf(lerp(tint, Color.White, 0.18f), tint, lerp(tint, accent, 0.28f)),
+            colors = listOf(lerp(tint, Color.White, 0.16f), tint, lerp(tint, accent, 0.24f)),
             start = Offset.Zero,
             end = Offset(size.width, size.height)
         )
         val accentBrush = Brush.linearGradient(
-            colors = listOf(lerp(accent, Color.White, 0.26f), accent, tokens.glowPrimary),
+            colors = listOf(lerp(accent, Color.White, 0.22f), accent, tokens.glowPrimary),
             start = Offset.Zero,
             end = Offset(size.width, size.height)
         )
 
-        // Pass 1: Tactile depth shadow
-        translate(left = shadowOffset * 0.65f, top = shadowOffset) {
+        // Pass 1: Crisp architectural offset shadow
+        translate(left = shadowOffset * 0.75f, top = shadowOffset) {
             drawStudioGlyph(
                 kind = kind,
                 primaryBrush = Brush.linearGradient(listOf(shadowColor, shadowColor)),
@@ -347,16 +347,16 @@ fun AioStudioIcon(
             )
         }
 
-        // Pass 2: Soft prism halo
-        if (costume == IconCostume.GLOWING_PRISM || costume == IconCostume.NEUMORPHIC_GLASS) {
+        // Pass 2: Tight edge glow only for Glowing Prism costume
+        if (costume == IconCostume.GLOWING_PRISM) {
             drawStudioGlyph(
                 kind = kind,
                 primaryBrush = Brush.linearGradient(listOf(glowColor, glowColor)),
                 accentBrush = Brush.linearGradient(listOf(glowColor, glowColor)),
                 primaryFlat = glowColor,
                 accentFlat = glowColor,
-                strokeW = strokeW * 1.95f,
-                thinW = thinW * 1.8f
+                strokeW = strokeW * 1.45f,
+                thinW = thinW * 1.35f
             )
         }
 
@@ -387,8 +387,8 @@ private fun DrawScope.drawStudioGlyph(
     val d = size.minDimension
     val cx = w / 2f
     val cy = h / 2f
-    val stroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    val thinStroke = Stroke(width = thinW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val stroke = Stroke(width = strokeW, cap = StrokeCap.Square, join = StrokeJoin.Miter)
+    val thinStroke = Stroke(width = thinW, cap = StrokeCap.Square, join = StrokeJoin.Miter)
 
     when (kind) {
         StudioIconKind.CHAT -> {
@@ -416,7 +416,7 @@ private fun DrawScope.drawStudioGlyph(
         StudioIconKind.HUB -> {
             val cell = d * 0.27f
             val gap = d * 0.10f
-            val rad = CornerRadius(d * 0.09f, d * 0.09f)
+            val rad = CornerRadius(d * 0.04f, d * 0.04f)
             val left = cx - cell - gap * 0.5f
             val right = cx + gap * 0.5f
             val top = cy - cell - gap * 0.5f
@@ -541,7 +541,7 @@ private fun DrawScope.drawStudioGlyph(
         }
 
         StudioIconKind.CREATIVE -> {
-            val cr = CornerRadius(d * 0.13f, d * 0.13f)
+            val cr = CornerRadius(d * 0.05f, d * 0.05f)
             drawRoundRect(accentFlat.copy(alpha = 0.13f), Offset(w * 0.16f, h * 0.18f), Size(w * 0.68f, h * 0.64f), cr)
             drawRoundRect(primaryBrush, Offset(w * 0.16f, h * 0.18f), Size(w * 0.68f, h * 0.64f), cr, style = stroke)
             val wave = Path().apply {
@@ -570,7 +570,7 @@ private fun DrawScope.drawStudioGlyph(
         }
 
         StudioIconKind.EXTENSIONS -> {
-            val r = CornerRadius(d * 0.12f, d * 0.12f)
+            val r = CornerRadius(d * 0.04f, d * 0.04f)
             drawRoundRect(primaryFlat.copy(alpha = 0.14f), Offset(w * 0.17f, h * 0.24f), Size(w * 0.52f, h * 0.52f), r)
             drawRoundRect(primaryBrush, Offset(w * 0.17f, h * 0.24f), Size(w * 0.52f, h * 0.52f), r, style = stroke)
             drawCircle(accentFlat.copy(alpha = 0.20f), radius = d * 0.13f, center = Offset(w * 0.75f, h * 0.50f))
@@ -613,7 +613,7 @@ private fun DrawScope.drawStudioGlyph(
                 brush = primaryBrush,
                 topLeft = Offset(w * 0.14f, h * 0.18f),
                 size = Size(w * 0.72f, h * 0.64f),
-                cornerRadius = CornerRadius(d * 0.14f, d * 0.14f),
+                cornerRadius = CornerRadius(d * 0.06f, d * 0.06f),
                 style = thinStroke
             )
             drawCircle(accentFlat.copy(alpha = 0.24f), radius = d * 0.17f, center = Offset(w * 0.62f, h * 0.56f))
@@ -751,13 +751,13 @@ fun ProviderEmblemIcon(
                 strokeW = strokeW
             )
         }
-        if (costume == IconCostume.GLOWING_PRISM || costume == IconCostume.NEUMORPHIC_GLASS) {
+        if (costume == IconCostume.GLOWING_PRISM) {
             drawProviderGlyph(
                 providerId = providerId,
                 primaryBrush = Brush.linearGradient(listOf(glowColor, glowColor)),
                 accentBrush = Brush.linearGradient(listOf(glowColor, glowColor)),
                 accentFlat = glowColor,
-                strokeW = strokeW * 1.9f
+                strokeW = strokeW * 1.45f
             )
         }
         drawProviderGlyph(
@@ -782,7 +782,7 @@ private fun DrawScope.drawProviderGlyph(
     val d = size.minDimension
     val cx = w / 2f
     val cy = h / 2f
-    val stroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val stroke = Stroke(width = strokeW, cap = StrokeCap.Square, join = StrokeJoin.Miter)
     val normalized = providerId.lowercase()
 
     when {
@@ -923,7 +923,7 @@ private fun DrawScope.drawProviderGlyph(
         }
 
         else -> {
-            val cr = CornerRadius(d * 0.16f, d * 0.16f)
+            val cr = CornerRadius(d * 0.05f, d * 0.05f)
             drawRoundRect(accentFlat.copy(alpha = 0.14f), Offset(w * 0.18f, h * 0.18f), Size(w * 0.64f, h * 0.64f), cr)
             drawRoundRect(primaryBrush, Offset(w * 0.18f, h * 0.18f), Size(w * 0.64f, h * 0.64f), cr, style = stroke)
             drawCircle(accentBrush, radius = d * 0.125f, center = Offset(cx, cy))

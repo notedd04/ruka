@@ -254,13 +254,13 @@ fun InlineActivitySegmentRow(
 
         AnimatedVisibility(
             visible = expanded && hasExpandableDetails,
-            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-            exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+            enter = expandVertically(tween(110)) + fadeIn(tween(90)),
+            exit = shrinkVertically(tween(95)) + fadeOut(tween(80))
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 10.dp, bottom = 6.dp)

@@ -152,7 +152,7 @@ fun ErrorBanner(
     Surface(
         color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(8.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -220,7 +220,7 @@ fun EmptyStudioState(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(8.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -506,13 +506,13 @@ fun ModelPickerBottomSheet(
                 if (looksLikeCustomModelId) {
                     item(key = "custom_gemini_model_pick") {
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                             contentColor = MaterialTheme.colorScheme.onSurface,
                             border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable {
                                     onSelectModel(
                                         CatalogModel(

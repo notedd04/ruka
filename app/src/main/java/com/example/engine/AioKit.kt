@@ -1305,14 +1305,14 @@ function createStage(el,scene={}){
     }
 
     /** The prompt section that teaches the model what the kit offers. */
-    val PROMPT: String = "AIO KIT v3.0 (v0.3.0, offline, auto-loaded on use; prefer over boilerplate): " +
+    val PROMPT: String = "AIO KIT v3.0 (v${com.example.BuildConfig.VERSION_NAME}, offline, auto-loaded on use; prefer over boilerplate): " +
         "aio.store(key, initial) persistent state; " +
         "aio.toast/dialog/confirm/prompt (Promises, never alert/confirm/prompt); " +
         "aio.sfx.play('click|pop|success|error|coin|whoosh|level|hit') + parametric aio.sfx.fx({freq,slide,dur,wave,noise,combo,pitchVar}) + aio.haptic('light|medium|heavy|success|error'); " +
         "aio.juice (hitstop, isFrozen, shake(el), offset(mag), pop(el), flash(color,ms), burst(x,y,n,opts), floatText(x,y,txt,opts), stepAndDraw(ctx,dt)); " +
         "aio.timeline([{at,dur,ease,onUpdate,onStart}],{loop,onDone}) for motion choreography, intros & style shifts; " +
         "aio.vector (drawPath(el,ms,opts), morph(fromD,toD,samples), animateMorph(el,fromD,toD,ms), spring({stiffness,damping}), rig(joints) with sway) for 100% offline vector rigs & SVG morphing; " +
-        "Muse Motion 3.0 (PREFERRED for ALL animations — ALWAYS use `window.Muse` directly in a plain `<script>` tag with ZERO imports and NO `<script src>` / CDN URLs; auto-injected offline! Legacy `aio.motionStage` is deprecated — do not mix): " +
+        "Muse Motion 3.0 (offline, zero-import `window.Muse` — NO `<script src>`/CDN/imports; use for living-ink graphic posters, kinetic type, geometric SVG morphs & cel solids; for custom narrative/character/physics/camera animations, use pure HTML5 `<canvas>` 2D + `requestAnimationFrame` with `<!-- @kind motion -->` and `aio:motion-play`/`pause`/`restart` listeners instead!): " +
             "doc={size,seed,seamless,scenes:[{duration,bg,transition,transitionTime,layers}]}; " +
             "layer source (EXACTLY ONE of text [lowercase,stretch,tall,slant,sharp], shape [circle|flower|star|spike|squircle|blob|heart|bolt|eye|spiral|sigil|super|lines], path [SVG d], image [loadImage + warp|lines|halftone + warpGL], solid [torus|knot|sphere|ribbon|wave|vase + style:'cel'|'wire'|'dots', shade, ink, turn, spin3d, depth]); " +
             "choreography: morph matching id across scenes, keys:[{at,x,y,scale,rotate,opacity,color,width,ease}], along+alongTime+orient, enter(draw|slam|burst|none), exit(fade|shrink|drop|undraw|none), brushes(solid|ink|sketch|dots), fills(flat|halftone|hatch|cross|scribble|echo), misprint, fx([['name',{opts}]] for boil|squish|bend|wave|twist|glitch|explode|spin|trim|pulse), transitions(cut|diagonal|blinds|checker|flood|tear|slices|shutter); " +
@@ -1322,6 +1322,6 @@ function createStage(el,scene={}){
         "aio.net (createRoom, joinRoom, send, on, players, leave, mode) for honest room-code multiplayer bridged to Kotlin AIONativeLib / BroadcastChannel / solo-bot; " +
         "Declarative HTML hooks: data-aio-sfx, data-aio-haptic, data-aio-juice='pop|shake|flash', data-aio-share, data-aio-action; " +
         "aio.tween, aio.countUp, aio.reveal, aio.squish, aio.charts.line|bar|donut, aio.router, aio.swipe, aio.h, aio.palette(n). " +
-        "Header directives: @kind, @title, @subtitle, @orientation landscape|portrait|auto, @aspect 16:9|9:16|auto, @fps 60, @multiplayer local|room|p2p|colyseus|off, @target web|itch|crazygames|poki|android, @palette #accent [#accent2] dark|light warm|cool|neutral, @use vector,spatial,stage3d,juice,timeline,net,sfx,three, @lib muse-motion,gsap,anime,flubber,rive,dotlottie,rough,paper,two,pixi, @theme, @font. " +
+        "Header directives: @kind, @title, @subtitle, @orientation landscape|portrait|auto, @aspect 16:9|9:16|auto, @fps 60, @multiplayer local|room|p2p|colyseus|off, @target web|itch|crazygames|poki|android, @palette #accent [#accent2] dark|light warm|cool|neutral, @use vector,spatial,stage3d,juice,timeline,net,sfx,three (ONLY bundled offline engines: Canvas2D, SVG, window.Muse, Three.js — never invent engines or ask users to copy HTML), @theme, @font. " +
         "Optional <native lang=\"kotlin|java\" file=\"GameHook.kt\"> blocks export straight into the generated Android/Kotlin/Java library."
 }

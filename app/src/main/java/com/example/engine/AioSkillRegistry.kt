@@ -100,11 +100,14 @@ object AioSkillRegistry {
                 RegexOption.IGNORE_CASE
             ),
             instructions = """
-                - ZERO IMPORTS: Write a plain `<script>` using `window.Muse` directly (auto-injected offline). NEVER write `import ... from 'muse-motion'`, `<script src=...>`, `require(...)`, or CDN URLs!
-                - Muse 3.0 doc schema: `{ size: [1080, 1920], seed: 7, seamless: true, scenes: [{ duration: 2.5, bg: '#0e0f14', transition: 'flood', transitionTime: 0.65, layers: [...] }] }`. Each layer takes EXACTLY ONE of: `text` (`lowercase`, `stretch`, `tall`, `slant`, `sharp`), `shape` (`lines|circle|super|sigil|flower|star|spike|squircle|blob|heart|bolt|eye|spiral`), `path` (custom SVG `d` string), `image`, or `solid` (`torus|knot|sphere|ribbon|wave|vase` w/ `style:'cel'|'wire'|'dots'`, `shade`, `ink`, `turn:[x,y]`, `spin3d:[x,y]`, `depth`).
-                - Exact enums: `brush`: `solid|ink|sketch|dots`; `fill`: `'#hex'` or `{type:'flat|halftone|hatch|cross|scribble|echo',color,gap}`; `fx`: tuples `[['boil',{amp:4}],['pulse',{bpm:104}]]` (`boil|squish|bend|wave|twist|glitch|explode|spin|trim|pulse`); `enter`: `draw|slam|burst|none`; `exit`: `fade|shrink|drop|undraw|none`; `transition`: `cut|diagonal|blinds|checker|flood|tear|slices|shutter`.
-                - Craft (never copy `riot`/`posters`): start from the user's brief with a subject-authentic palette, custom SVG `path` contours, ONE brush + ONE fill + ONE main movement, and beginning/middle/end choreography using matching layer `id` morphs across scenes, `keys:[{at,x,y,scale,rotate,opacity,color,width,ease}]`, and `along` SVG travel paths (+ `orient:true`).
-                - Always check `const errs = Muse.validate(doc);` and mount `window.__aioMusePlayer = Muse.createPlayer(stage, doc, { touch: 'push', onError: e => console.error(e) });` on a full-bleed dark `#stage` (`width:min(100vw,calc(100dvh*9/16))` or matching `size` aspect). Do NOT build fake app nav/headers around the animation — AIO provides native Play/Pause/Restart/Next/SVG Export controls!
+                - PICK THE RIGHT ENGINE FIRST (never force the wrong engine or invent fake APIs!):
+                  1. **Pure HTML5 `<canvas>` 2D** (DPR-scaled, `requestAnimationFrame` beat-by-beat timeline with easing, squash/stretch, speed lines, camera zoom/pan): BEST for custom narrative animations, characters, animals, objects, props (e.g. hats, rockets, weather), bending/stretching/launching physics, and multi-beat stories with specific visual gags! Listen to `window.addEventListener('aio:motion-play'|'aio:motion-pause'|'aio:motion-restart', ...)` so AIO's native Motion Stage buttons control playback.
+                  2. **Muse Motion 3.0 (`window.Muse`, zero-import, pre-bundled offline)**: BEST for living-ink graphic posters, kinetic typography, geometric/SVG `path` morph loops, halftone/hatch art, and cel-shaded 3D solids (`torus|knot|sphere|ribbon|wave|vase`). ONLY call documented real `window.Muse` APIs — NEVER write `import ... from 'muse-motion'`, `<script src=...>`, `require(...)`, or fake methods.
+                  3. **Three.js** (bundled offline via importmap): BEST for real 3D worlds, space flights, lighting, and shaders.
+                - Mark the HTML with `<!-- @kind motion -->` or `<meta name="aio-kind" content="motion">` so AIO opens it in the dedicated Motion Stage viewer (no fake app headers/nav bars).
+                - Choreograph EVERY specific beat, object, and visual detail requested by the user in exact chronological order — never substitute unrelated blobs, knots, or generic demos.
+                - NEVER reference nonexistent engines, unbundled libraries, or tell the user to "copy this HTML block" / "paste into a browser" — AIO runs the ` ```html ` block directly.
+                - Muse 3.0 real schema (only when choosing `window.Muse`): `{ size: [W, H], seed, seamless, scenes: [{ duration, bg, transition, transitionTime, layers: [...] }] }`; layer takes ONE of `text`, `shape` (`lines|circle|super|sigil|flower|star|spike|squircle|blob|heart|bolt|eye|spiral`), `path` (SVG `d`), `image`, or `solid` (`torus|knot|sphere|ribbon|wave|vase`); validate with `Muse.validate(doc)` and mount `window.__aioMusePlayer = Muse.createPlayer(stage, doc, { touch: 'push', onError: e => console.error(e) })`.
             """.trimIndent()
         ),
         AioDomainSkill(
@@ -180,10 +183,10 @@ object AioSkillRegistry {
                 RegexOption.IGNORE_CASE
             ),
             instructions = """
-                - Prefer **Muse Motion 3.0** (`window.Muse` or `'muse-motion'`, 100% offline) for multi-scene living-ink vector motion, SVG `path` morphing across matching `id`s, halftone/hatch/cross/echo fills, `ink`/`sketch` strokes, `along` path travel, `solids` (`torus`, `knot`, `sphere`, `ribbon`, `wave`, `vase`), `touch` jelly physics (`push|pinch|swirl`), `validate(doc)`, and crisp `toSVG(frame)` / `player.svg()` export.
-                - For custom DOM SVG rigs or game character joints, pair with AIO's built-in `aio.vector` (`drawPath`, `morph`, `animateMorph`, `spring`, `rig` with `sway`) or Canvas2D + `aio.timeline`.
-                - When online power adds major craft (and target is not `poki`), optionally declare `@lib` (`gsap`, `anime`, `flubber`, `rough`, `paper`, `two`, `pixi`) with clean offline fallback.
-                - Expose simple, tactile playback controls (Play/Pause, timeline scrubber, SVG export via `AIO.files.save` or download) with safe-area padding and `prefers-reduced-motion` respect.
+                - Choose **Muse Motion 3.0** (`window.Muse`, zero imports, pre-bundled offline) for living-ink graphic posters, kinetic typography, geometric SVG `path` morph loops, halftone/hatch fills, and cel-shaded `solid`s (`torus`, `knot`, `sphere`, `ribbon`, `wave`, `vase`).
+                - Choose **pure HTML5 `<canvas>` 2D** or **inline SVG + `aio.vector`** (`drawPath`, `morph`, `animateMorph`, `spring`, `rig`) for custom character animation, storytelling beats, bending/stretching physics, animals/props, or dynamic camera journeys.
+                - Use ONLY libraries actually bundled offline (`window.Muse`, `THREE`, `aio.*`, native Canvas2D/SVG/WebAudio) — never import unbundled packages or invent nonexistent APIs/engines.
+                - Handle `aio:motion-play`, `aio:motion-pause`, and `aio:motion-restart` events so AIO's native Motion Stage viewer controls playback cleanly.
             """.trimIndent()
         ),
         AioDomainSkill(
@@ -327,14 +330,13 @@ object AioSkillRegistry {
                 lines += "- Craft & Controls: Crisp editorial surface, `tabular-nums` live telemetry, >=48px targets, `aio.confirm` before cleanup."
             }
             isVector || isMotion -> {
-                lines += "- Single File: Output ONE complete ```html or ```aio artifact directly — NO project folder, NO `dusk_scaffold`, NO Plan Mode pause."
-                lines += "- USE ZERO-IMPORT `window.Muse` (Muse Motion 3.0 is pre-bundled offline!): write a plain `<script>` tag and call `window.Muse` directly. DO NOT write `import ... from 'muse-motion'`, `require(...)`, relative `./muse-motion.js`, or `<script src=...>` tags."
-                lines += "- Verified Skeleton: `<div id=\"stage\"></div><script>const doc={size:[1080,1920],seed:7,seamless:true,scenes:[{duration:2.6,bg:'#0e0f14',layers:[{id:'hero',path:'M ...',x:540,y:820,scale:1.1,color:'#f5efe2',brush:'ink',width:18,fill:{type:'halftone',color:'#ff5a36',gap:26},fx:[['boil',{amp:4}]],keys:[{at:1.4,rotate:0.15,scale:1.15,ease:'spring'}]},{id:'t',text:'TITLE',y:1440,color:'#f5efe2',unit:48,enter:'slam'}]},{duration:2.6,bg:'#ff5a36',transition:'flood',layers:[{id:'hero',solid:'knot',style:'cel',x:540,y:820,color:'#f5efe2',shade:'#181a24',ink:'#0a0a0a',spin3d:[0.2,0.7]},{id:'t',text:'next',lowercase:true,y:1440,color:'#0e0f14',unit:50,enter:'draw',exit:'undraw'}]}]};const errs=Muse.validate(doc);if(errs.length)console.error(errs);Muse.createPlayer(document.getElementById('stage'),doc,{touch:'push'});</script>`"
-                lines += "- Craft (Claude AGENTS.md bar): invent original subject-specific SVG `path` contours, shapes (`super|sigil|spike|flower|blob|star|heart|bolt|eye|spiral`), or 3D `solid` (`torus|knot|sphere|ribbon|wave|vase`) + colors — NEVER copy `riot`/`posters` demos! Pick ONE brush + ONE fill + ONE main motion, match `id`s across scenes to morph seamlessly, and animate via `keys`, `along`+`orient`, `enter`, and `exit`."
+                lines += "- Single File: Output ONE complete ```html artifact directly (include `<!-- @kind motion -->` or `<meta name=\"aio-kind\" content=\"motion\">`) — NO project folder, NO `dusk_scaffold`, NO Plan Mode pause, and NEVER tell the user to copy/paste HTML."
+                lines += "- Engine Choice (STRICT — never force Muse onto custom stories or invent fake APIs): Use **pure HTML5 `<canvas>` 2D** (`requestAnimationFrame` beat-by-beat timeline, DPR-scaled, custom drawn characters/objects/physics/camera travel) for ANY specific narrative scene, stretching/bending/launching motion, animals, props, or space journey; use **zero-import `window.Muse`** (pre-bundled offline) ONLY for living-ink graphic posters, kinetic type, geometric morph loops, or 3D solids (`torus|knot|sphere|ribbon|wave|vase`); use **Three.js** (offline importmap) for real 3D worlds."
+                lines += "- Beat Fidelity: Implement EVERY specific beat, object, and visual gag the user requested in exact chronological order with smooth easing, anticipation, overshoot, and clear silhouettes — never replace the user's idea with generic blobs, knots, or demo presets."
                 if (isVector) {
                     lines += "- DOM/SVG Rigs & Morphs: when building custom DOM SVG morphs or skeletal rigs, pair with `aio.vector` (`drawPath`, `morph`, `animateMorph`, `spring`, `rig`)."
                 }
-                lines += "- Clean Cinema Stage: NO fake app headers, nav bars, or cluttered chrome — full-bleed dark backdrop centering `#stage`; AIO's native Motion Stage viewer supplies Play/Pause/Restart/Next Scene/SVG Export controls automatically."
+                lines += "- Native Motion Stage: NO fake app headers, nav bars, or cluttered chrome — wire `aio:motion-play`/`aio:motion-pause`/`aio:motion-restart` events (or `window.__aioMusePlayer`) so AIO's native Motion Stage viewer drives playback cleanly."
             }
             else -> {
                 lines += "- Hook: Animated live stage behind a crisp `Tap to Start` button with unmistakable first-10s objective."

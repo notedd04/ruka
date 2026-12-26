@@ -217,6 +217,8 @@ import com.example.ui.components.StudioIconKind
 import com.example.ui.components.ThumbnailLifecycleState
 import com.example.ui.components.WorkSummarySheet
 import com.example.ui.components.parseCitationsJson
+import com.example.ui.theme.EditorialGreenDark
+import com.example.ui.theme.EditorialGreenLight
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
@@ -242,9 +244,10 @@ private fun AioToolConfirmationCard(
     onSkip: () -> Unit
 ) {
     val blockedOffline = invocation.requiresNetwork && !isOnline && invocation.status == ToolConfirmationStatus.PENDING
+    val isDark = LocalAioVisualTokens.current.isDark
     val statusColor = when (invocation.status) {
-        ToolConfirmationStatus.APPROVED_DONE -> Color(0xFF34D399)
-        ToolConfirmationStatus.FAILED -> Color(0xFFF87171)
+        ToolConfirmationStatus.APPROVED_DONE -> if (isDark) EditorialGreenDark else EditorialGreenLight
+        ToolConfirmationStatus.FAILED -> MaterialTheme.colorScheme.error
         ToolConfirmationStatus.SKIPPED -> MaterialTheme.colorScheme.onSurfaceVariant
         ToolConfirmationStatus.RUNNING -> MaterialTheme.colorScheme.primary
         ToolConfirmationStatus.PENDING -> MaterialTheme.colorScheme.primary
@@ -260,7 +263,7 @@ private fun AioToolConfirmationCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f)),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(8.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("tool_confirmation_card_${invocation.id}")
@@ -282,7 +285,7 @@ private fun AioToolConfirmationCard(
                 )
                 Surface(
                     color = statusColor.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(999.dp)
+                    shape = RoundedCornerShape(6.dp)
                 ) {
                     Text(
                         text = statusLabel,
@@ -330,7 +333,7 @@ private fun AioToolConfirmationCard(
                 ) {
                     OutlinedButton(
                         onClick = onSkip,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -343,7 +346,7 @@ private fun AioToolConfirmationCard(
                     Button(
                         onClick = onApprove,
                         enabled = !blockedOffline,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -586,8 +589,8 @@ fun ChatScreen(
     val plusRotation by animateFloatAsState(
         targetValue = if (showToolsTray) 45f else 0f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium
         ),
         label = "tools_plus_rotation"
     )
@@ -752,12 +755,18 @@ fun ChatScreen(
                         aioTier.label
                     }
                 }
-                Box(
+                val curPct = webUsageSnapshot?.currentPercent
+                val curReset = webUsageSnapshot?.currentResetAt
+                val isWebMode = geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+                androidx.compose.foundation.layout.BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 2.dp),
+                        .padding(horizontal = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    val headerAvailableWidth = maxWidth
+                    val showInlineUsageChip = (curPct != null || isWebMode) && headerAvailableWidth >= 196.dp
+                    val modelPillMaxWidth = if (showInlineUsageChip) (headerAvailableWidth - 78.dp).coerceAtLeast(104.dp) else headerAvailableWidth.coerceAtMost(220.dp)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -771,7 +780,7 @@ fun ChatScreen(
                             ),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
-                                .widthIn(min = 100.dp, max = 220.dp)
+                                .widthIn(min = 84.dp, max = modelPillMaxWidth)
                                 .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
@@ -820,25 +829,22 @@ fun ChatScreen(
                             }
                         }
 
-                        // Spec §§10, 15.1: Real usage chip beside model picker; calm compact label when unread
-                        val curPct = webUsageSnapshot?.currentPercent
-                        val curReset = webUsageSnapshot?.currentResetAt
-                        val isWebMode = geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
-                        if (curPct != null || isWebMode) {
+                        if (showInlineUsageChip) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(999.dp))
+                                    .clip(RoundedCornerShape(4.dp))
                                     .clickable { onSyncRemoteChats?.invoke() }
                                     .testTag("chat_header_usage_chip")
                             ) {
                                 val chipText = if (curPct != null) {
-                                    buildString {
-                                        append("$curPct%")
-                                        if (!curReset.isNullOrBlank()) append(" · $curReset")
+                                    if (headerAvailableWidth >= 250.dp && !curReset.isNullOrBlank()) {
+                                        "$curPct% · $curReset"
+                                    } else {
+                                        "$curPct%"
                                     }
                                 } else {
                                     "Sync"
@@ -869,8 +875,8 @@ fun ChatScreen(
                         val initial = remember(cachedUserName, currentUser.displayName, currentUser.email) {
                             (currentUser.displayName?.takeIf { it.isNotBlank() }
                                 ?: cachedUserName.takeIf { it.isNotBlank() }
-                                ?: currentUser.email
-                                ?: "A").first().uppercaseChar().toString()
+                                ?: currentUser.email?.takeIf { it.isNotBlank() }
+                                ?: "A").firstOrNull()?.uppercaseChar()?.toString() ?: "A"
                         }
                         IconButton(
                             onClick = onOpenSignIn,
@@ -971,15 +977,6 @@ fun ChatScreen(
                             expanded = showOverflowMenu,
                             onDismissRequest = { showOverflowMenu = false }
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("New Chat") },
-                                leadingIcon = { Icon(Icons.Outlined.Add, null) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    onNewConversation()
-                                },
-                                modifier = Modifier.testTag("chat_new_thread_btn")
-                            )
                             if (developerMode) {
                                 DropdownMenuItem(
                                     text = { Text("Compare Models") },
@@ -990,6 +987,21 @@ fun ChatScreen(
                                         showHistorySheet = true
                                     },
                                     modifier = Modifier.testTag("chat_open_compare_btn")
+                                )
+                            }
+                            if (onSyncRemoteChats != null && (geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION || webUsageSnapshot?.currentPercent != null)) {
+                                val syncLabel = webUsageSnapshot?.currentPercent?.let { pct ->
+                                    val resetPart = webUsageSnapshot.currentResetAt?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                    "Sync & usage ($pct%$resetPart)"
+                                } ?: "Sync chats"
+                                DropdownMenuItem(
+                                    text = { Text(syncLabel) },
+                                    leadingIcon = { Icon(Icons.Outlined.Refresh, null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onSyncRemoteChats()
+                                    },
+                                    modifier = Modifier.testTag("chat_overflow_sync_btn")
                                 )
                             }
                             DropdownMenuItem(
@@ -1028,7 +1040,7 @@ fun ChatScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -1089,7 +1101,7 @@ fun ChatScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -1593,7 +1605,7 @@ fun ChatScreen(
                                     if (msg.switchNotice.isNotBlank()) {
                                         Surface(
                                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.58f),
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = RoundedCornerShape(4.dp),
                                             modifier = Modifier.testTag("message_switch_notice")
                                         ) {
                                             Text(
@@ -2037,8 +2049,8 @@ fun ChatScreen(
 
                 androidx.compose.animation.AnimatedVisibility(
                     visible = !isNearBottom && messages.isNotEmpty(),
-                    enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.88f),
-                    exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.88f),
+                    enter = fadeIn(tween(110)) + scaleIn(initialScale = 0.92f),
+                    exit = fadeOut(tween(90)) + scaleOut(targetScale = 0.92f),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 10.dp)
@@ -2048,7 +2060,7 @@ fun ChatScreen(
                             val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                             scrollScope.launch { listState.animateScrollToItem(last) }
                         },
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(8.dp),
                         color = if (tokens.isDark) tokens.glassSurfaceElevated else MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(
@@ -2249,8 +2261,8 @@ fun ChatScreen(
             // Spring-Expandable Focused Attachments & Modes Tray
             AnimatedVisibility(
                 visible = showToolsTray,
-                enter = fadeIn() + expandVertically(spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
-                exit = fadeOut() + shrinkVertically()
+                enter = fadeIn(tween(110)) + expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)),
+                exit = fadeOut(tween(85)) + shrinkVertically(tween(110))
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -2258,7 +2270,7 @@ fun ChatScreen(
                         width = 1.dp,
                         color = MaterialTheme.colorScheme.outlineVariant
                     ),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -2463,7 +2475,7 @@ fun ChatScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 760.dp)
@@ -2593,7 +2605,7 @@ fun ChatScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.38f)),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 760.dp)
@@ -3438,7 +3450,7 @@ private fun ChatWelcomeStage(
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shape = CircleShape,
+            shape = RoundedCornerShape(10.dp),
             modifier = Modifier.size(if (isCompact) 48.dp else 56.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -3475,10 +3487,10 @@ private fun ChatWelcomeStage(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(6.dp),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .clickable(onClick = onBrowseModes)
                         .testTag("empty_state_action_button")
                 ) {
@@ -3506,10 +3518,10 @@ private fun ChatWelcomeStage(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { onSelectStarter(starter.prompt) }
                         .testTag("chat_starter_card_$idx")
                 ) {
@@ -3736,10 +3748,10 @@ private fun ComposerToolTile(
 ) {
     Surface(
         color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(6.dp),
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
@@ -3913,7 +3925,7 @@ private fun InlinePlanProposalCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(8.dp),
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp)
@@ -4122,7 +4134,7 @@ private fun InlinePlanProposalCard(
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(end = 8.dp)
@@ -4158,7 +4170,7 @@ private fun InlinePlanProposalCard(
                                 onClick = {
                                     reviseText = if (reviseText.isBlank()) quick else "$reviseText, $quick"
                                 },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                                 modifier = Modifier.minimumInteractiveComponentSize()

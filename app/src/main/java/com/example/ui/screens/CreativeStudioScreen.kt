@@ -99,9 +99,6 @@ import com.example.ui.components.ErrorBanner
 import com.example.ui.components.SegmentedPillRow
 import com.example.ui.components.ShimmerWaveLoader
 import com.example.ui.components.StudioCard
-import com.example.ui.components.StudioGradientStyle
-import com.example.ui.components.StudioIconKind
-import com.example.ui.components.VibrantStudioHeroBanner
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
@@ -266,37 +263,25 @@ fun CreativeStudioScreen(
                         CreativeImageEngine.GEMINI_FAST
                     } else selectedImageEngine
                     val forgeControls: @Composable () -> Unit = {
-                        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                            VibrantStudioHeroBanner(
-                                title = "Image Forge",
-                                subtitle = when (effectiveEngine) {
-                                    CreativeImageEngine.POLLINATIONS_FLUX -> "Keyless free Flux image generation · No API key required"
-                                    CreativeImageEngine.GEMINI_PRO -> "Firebase AI Logic Pro 4K · High-res artwork & photo remixing"
-                                    CreativeImageEngine.GEMINI_FAST -> "Firebase AI Logic · Image generation & photo remixing (project billing)"
-                                },
-                                badge = effectiveEngine.badge,
-                                studioIconKind = StudioIconKind.CREATIVE,
-                                style = StudioGradientStyle.AURORA
-                            )
-
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             StudioCard {
                                 Column(
-                                    modifier = Modifier.padding(18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     OutlinedTextField(
                                         value = imagePrompt,
                                         onValueChange = { imagePrompt = it },
-                                        label = { Text("Describe artwork or edit instructions") },
+                                        label = { Text("Prompt or edit instructions") },
                                         minLines = 3,
-                                        shape = RoundedCornerShape(20.dp),
+                                        shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("creative_image_prompt_input")
                                     )
 
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("Style Cue", style = MaterialTheme.typography.labelMedium)
+                                        Text("Style", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Row(
                                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -308,6 +293,7 @@ fun CreativeStudioScreen(
                                                     onClick = {
                                                         selectedStylePreset = if (selected) null else label
                                                     },
+                                                    shape = RoundedCornerShape(6.dp),
                                                     label = { Text(label) },
                                                     modifier = Modifier.testTag("creative_style_${label.lowercase().replace(' ', '_')}")
                                                 )
@@ -315,9 +301,9 @@ fun CreativeStudioScreen(
                                         }
                                     }
 
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text("Generation Engine", style = MaterialTheme.typography.labelMedium)
-                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Engine", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             CreativeImageEngine.entries.forEach { engineOption ->
                                                 val disabledForEdit = sourceImageBitmap != null &&
                                                     engineOption == CreativeImageEngine.POLLINATIONS_FLUX
@@ -325,7 +311,7 @@ fun CreativeStudioScreen(
                                                     selected = effectiveEngine == engineOption,
                                                     onClick = { if (!disabledForEdit) selectedImageEngine = engineOption },
                                                     enabled = !disabledForEdit,
-                                                    shape = RoundedCornerShape(999.dp),
+                                                    shape = RoundedCornerShape(6.dp),
                                                     label = { Text(engineOption.label) },
                                                     modifier = Modifier.testTag("creative_engine_${engineOption.name.lowercase()}")
                                                 )
@@ -334,19 +320,11 @@ fun CreativeStudioScreen(
                                     }
 
                                     if (effectiveEngine == CreativeImageEngine.POLLINATIONS_FLUX) {
-                                        Surface(
-                                            color = tokens.glassSurfaceElevated,
-                                            border = BorderStroke(1.dp, tokens.glassBorderTop),
-                                            shape = RoundedCornerShape(16.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Text(
-                                                text = "Keyless Flux synthesis runs free without sign-in. Attach a reference photo below to automatically switch to Gemini photo remixing.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                            )
-                                        }
+                                        Text(
+                                            text = "Free Flux (no key). Attach a photo to switch to Gemini remix.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     } else {
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text("Aspect Ratio", style = MaterialTheme.typography.labelMedium)
@@ -384,7 +362,7 @@ fun CreativeStudioScreen(
                                             },
                                             shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier
-                                                .heightIn(min = 36.dp)
+                                                .heightIn(min = 48.dp)
                                                 .testTag("creative_pick_edit_photo_btn")
                                         ) {
                                             Text(if (sourceImageBitmap == null) "Reference Photo" else "Change Photo")
@@ -393,7 +371,7 @@ fun CreativeStudioScreen(
                                             OutlinedButton(
                                                 onClick = { sourceImageBitmap = null },
                                                 shape = RoundedCornerShape(8.dp),
-                                                modifier = Modifier.heightIn(min = 36.dp)
+                                                modifier = Modifier.heightIn(min = 48.dp)
                                             ) { Text("Clear") }
                                         }
                                     }
@@ -406,7 +384,7 @@ fun CreativeStudioScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(150.dp)
-                                                .clip(RoundedCornerShape(14.dp))
+                                                .clip(RoundedCornerShape(8.dp))
                                         )
                                     }
 
@@ -498,7 +476,7 @@ fun CreativeStudioScreen(
                                                 onClick = { remixImageFromPath(opState.savedPath) },
                                                 shape = RoundedCornerShape(8.dp),
                                                 modifier = Modifier
-                                                    .heightIn(min = 36.dp)
+                                                    .heightIn(min = 48.dp)
                                                     .testTag("creative_remix_latest_btn")
                                             ) {
                                                 Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp))
@@ -509,7 +487,7 @@ fun CreativeStudioScreen(
                                                 onClick = { shareAssetFile(context, File(opState.savedPath), "image/png", "Share Generated Image") },
                                                 shape = RoundedCornerShape(8.dp),
                                                 modifier = Modifier
-                                                    .heightIn(min = 36.dp)
+                                                    .heightIn(min = 48.dp)
                                                     .testTag("creative_share_latest_btn")
                                             ) {
                                                 Icon(Icons.Outlined.Share, null, Modifier.size(16.dp))
@@ -576,22 +554,16 @@ fun CreativeStudioScreen(
 
                 1 -> {
                     val ttsCard: @Composable () -> Unit = {
-                        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                            VibrantStudioHeroBanner(
-                                title = "Voice & Acoustic Lab",
-                                subtitle = "Gemini Flash TTS voices, OpenAI TTS-1, and instant offline Device Neural narration",
-                                badge = selectedVoiceEngine.label.uppercase(),
-                                icon = Icons.Outlined.GraphicEq,
-                                style = StudioGradientStyle.PRISM
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             StudioCard {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text("Neural Text-to-Speech", style = MaterialTheme.typography.titleMedium)
+                                Text("Text-to-Speech", style = MaterialTheme.typography.titleMedium)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     CreativeVoiceEngine.entries.forEach { engineOption ->
                                         FilterChip(
                                             selected = selectedVoiceEngine == engineOption,
                                             onClick = { selectedVoiceEngine = engineOption },
+                                            shape = RoundedCornerShape(6.dp),
                                             label = { Text(engineOption.label) },
                                             modifier = Modifier.testTag("creative_voice_engine_${engineOption.name.lowercase()}")
                                         )
@@ -606,6 +578,7 @@ fun CreativeStudioScreen(
                                             FilterChip(
                                                 selected = ttsStyle == style,
                                                 onClick = { ttsStyle = style },
+                                                shape = RoundedCornerShape(6.dp),
                                                 label = { Text(style) },
                                                 modifier = Modifier.testTag("creative_tts_style_${style.lowercase().replace(' ', '_')}")
                                             )
@@ -615,9 +588,9 @@ fun CreativeStudioScreen(
                                 OutlinedTextField(
                                     value = ttsInput,
                                     onValueChange = { ttsInput = it },
-                                    label = { Text("Narration Script") },
+                                    label = { Text("Narration script") },
                                     minLines = 3,
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("creative_tts_input")
@@ -762,7 +735,7 @@ fun CreativeStudioScreen(
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     },
                                                     shape = RoundedCornerShape(8.dp),
-                                                    modifier = Modifier.heightIn(min = 36.dp)
+                                                    modifier = Modifier.heightIn(min = 48.dp)
                                                 ) {
                                                     Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
                                                     Spacer(Modifier.width(5.dp))
@@ -771,7 +744,7 @@ fun CreativeStudioScreen(
                                                 OutlinedButton(
                                                     onClick = { ttsInput = opState.text },
                                                     shape = RoundedCornerShape(8.dp),
-                                                    modifier = Modifier.heightIn(min = 36.dp)
+                                                    modifier = Modifier.heightIn(min = 48.dp)
                                                 ) {
                                                     Icon(Icons.AutoMirrored.Outlined.VolumeUp, null, Modifier.size(16.dp))
                                                     Spacer(Modifier.width(5.dp))
@@ -784,7 +757,7 @@ fun CreativeStudioScreen(
                                                     },
                                                     shape = RoundedCornerShape(8.dp),
                                                     modifier = Modifier
-                                                        .heightIn(min = 36.dp)
+                                                        .heightIn(min = 48.dp)
                                                         .testTag("creative_save_transcript_btn")
                                                 ) {
                                                     Icon(Icons.Outlined.BookmarkAdd, null, Modifier.size(16.dp))
@@ -806,37 +779,19 @@ fun CreativeStudioScreen(
                                 .padding(20.dp),
                             horizontalArrangement = Arrangement.spacedBy(20.dp)
                         ) {
-                            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                                item {
-                                    VibrantStudioHeroBanner(
-                                        title = "Neural Voice & Audio",
-                                        subtitle = "Natural Gemini speech synthesis and real-time microphone transcription.",
-                                        badge = "SPEECH STUDIO",
-                                        studioIconKind = StudioIconKind.VOICE_WAVE,
-                                        style = StudioGradientStyle.AURORA
-                                    )
-                                }
+                            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 item { ttsCard() }
                             }
-                            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 item { transcribeCard() }
                             }
                         }
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(18.dp)
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            item {
-                                VibrantStudioHeroBanner(
-                                    title = "Neural Voice & Audio",
-                                    subtitle = "Natural Gemini speech synthesis and real-time microphone transcription.",
-                                    badge = "SPEECH STUDIO",
-                                    studioIconKind = StudioIconKind.VOICE_WAVE,
-                                    style = StudioGradientStyle.AURORA
-                                )
-                            }
                             item { ttsCard() }
                             item { transcribeCard() }
                         }
@@ -936,7 +891,7 @@ fun CreativeStudioScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(190.dp)
-                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clip(RoundedCornerShape(8.dp))
                                                     .clickable {
                                                         lightboxFilePath = asset.filePath
                                                         lightboxTitle = asset.title
@@ -945,7 +900,8 @@ fun CreativeStudioScreen(
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 OutlinedButton(
                                                     onClick = { remixImageFromPath(asset.filePath) },
-                                                    shape = RoundedCornerShape(999.dp)
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier.heightIn(min = 48.dp)
                                                 ) {
                                                     Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp))
                                                     Spacer(Modifier.width(5.dp))
@@ -956,7 +912,8 @@ fun CreativeStudioScreen(
                                                         lightboxFilePath = asset.filePath
                                                         lightboxTitle = asset.title
                                                     },
-                                                    shape = RoundedCornerShape(999.dp)
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier.heightIn(min = 48.dp)
                                                 ) {
                                                     Icon(Icons.Outlined.ZoomIn, null, Modifier.size(16.dp))
                                                     Spacer(Modifier.width(5.dp))
@@ -967,7 +924,7 @@ fun CreativeStudioScreen(
                                         asset.mediaType == "AUDIO" -> {
                                             Surface(
                                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                shape = RoundedCornerShape(12.dp),
+                                                shape = RoundedCornerShape(8.dp),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 Row(
@@ -977,9 +934,9 @@ fun CreativeStudioScreen(
                                                 ) {
                                                     Button(
                                                         onClick = { onTogglePlayAudio(asset.filePath) },
-                                                        shape = RoundedCornerShape(999.dp),
+                                                        shape = RoundedCornerShape(8.dp),
                                                         modifier = Modifier
-                                                            .minimumInteractiveComponentSize()
+                                                            .heightIn(min = 48.dp)
                                                             .testTag("vault_play_audio_${asset.id}")
                                                     ) {
                                                         Icon(
@@ -1010,7 +967,7 @@ fun CreativeStudioScreen(
                                         else -> {
                                             Surface(
                                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                shape = RoundedCornerShape(12.dp),
+                                                shape = RoundedCornerShape(8.dp),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1018,7 +975,8 @@ fun CreativeStudioScreen(
                                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                         OutlinedButton(
                                                             onClick = { clipboard.setText(AnnotatedString(asset.prompt)) },
-                                                            shape = RoundedCornerShape(999.dp)
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            modifier = Modifier.heightIn(min = 48.dp)
                                                         ) {
                                                             Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
                                                             Spacer(Modifier.width(4.dp))
@@ -1029,7 +987,8 @@ fun CreativeStudioScreen(
                                                                 ttsInput = asset.prompt
                                                                 activeTab = 1
                                                             },
-                                                            shape = RoundedCornerShape(999.dp)
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            modifier = Modifier.heightIn(min = 48.dp)
                                                         ) {
                                                             Icon(Icons.AutoMirrored.Outlined.VolumeUp, null, Modifier.size(16.dp))
                                                             Spacer(Modifier.width(4.dp))
@@ -1115,7 +1074,7 @@ fun CreativeStudioScreen(
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 36.dp)
+                                    .heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))

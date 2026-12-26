@@ -475,19 +475,21 @@ class RemoteComputeManager(
                 note = "Codespace ${current.displayName} is already ${current.state}."
             }
 
+            var active = current ?: throw IllegalStateException("Codespace unavailable.")
             val deadline = System.currentTimeMillis() + waitMs.coerceIn(0L, 25_000L)
-            while (!current!!.state.equals("Available", ignoreCase = true) &&
+            while (!active.state.equals("Available", ignoreCase = true) &&
                 System.currentTimeMillis() < deadline
             ) {
                 kotlinx.coroutines.delay(2_200L)
-                val refreshed = getCodespace(current.name).getOrNull() ?: break
-                current = refreshed
+                val refreshed = getCodespace(active.name).getOrNull() ?: break
+                active = refreshed
                 if (refreshed.state.equals("Available", ignoreCase = true) ||
                     isTerminalDeadState(refreshed.state)
                 ) {
                     break
                 }
             }
+            current = active
 
             val (daemonUrl, reachable) = if (current.state.equals("Available", ignoreCase = true)) {
                 probeCodespaceDaemon(current.name, customBridgeUrl)

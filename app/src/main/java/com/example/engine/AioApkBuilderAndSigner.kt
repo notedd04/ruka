@@ -521,7 +521,7 @@ object AioApkBuilderAndSigner {
         val b64 = Base64.getEncoder()
 
         entries.keys.sorted().forEach { name ->
-            val data = entries[name]!!.first
+            val data = entries[name]?.first ?: return@forEach
             val entryDigest = b64.encodeToString(md.digest(data))
             val block = "Name: $name\r\nSHA-256-Digest: $entryDigest\r\n\r\n"
             mfSb.append(block)

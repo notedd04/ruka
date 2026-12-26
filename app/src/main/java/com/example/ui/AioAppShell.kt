@@ -619,10 +619,10 @@ fun AioAppShell(
                     NavHost(
                         navController = navController,
                         startDestination = "chat",
-                        enterTransition = { fadeIn(tween(180, easing = FastOutSlowInEasing)) },
-                        exitTransition = { fadeOut(tween(130, easing = FastOutSlowInEasing)) },
-                        popEnterTransition = { fadeIn(tween(180, easing = FastOutSlowInEasing)) },
-                        popExitTransition = { fadeOut(tween(140, easing = FastOutSlowInEasing)) },
+                        enterTransition = { fadeIn(tween(110, easing = FastOutSlowInEasing)) },
+                        exitTransition = { fadeOut(tween(80, easing = FastOutSlowInEasing)) },
+                        popEnterTransition = { fadeIn(tween(110, easing = FastOutSlowInEasing)) },
+                        popExitTransition = { fadeOut(tween(85, easing = FastOutSlowInEasing)) },
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxSize()
@@ -1142,7 +1142,15 @@ fun AioAppShell(
                                 voiceTestStatus = voiceTestStatus,
                                 onSetSystemOverlayEnabled = { mainViewModel.setSystemOverlayEnabled(it) },
                                 onOpenOverlayPermission = {
-                                    context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
+                                    runCatching {
+                                        context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
+                                    }.onFailure {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "Overlay settings are unavailable on this device.",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                 },
                                 onLoadDeviceVoices = { mainViewModel.loadAvailableDeviceVoices() },
                                 onReplayIntro = { showIntro = true },
@@ -1379,7 +1387,15 @@ fun AioAppShell(
                     runCatching { context.startActivity(chatViewModel.installSystemVoicesIntent()) }
                 },
                 onRequestSystemOverlay = {
-                    context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
+                    runCatching {
+                        context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
+                    }.onFailure {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Overlay settings are unavailable on this device.",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 },
                 developerMode = preferences.developerMode,
                 onEndCall = { chatViewModel.stopVoiceCall() }
@@ -1403,7 +1419,15 @@ fun AioAppShell(
                     Button(onClick = {
                         showOverlayPromptDialog = false
                         chatViewModel.setVoiceCallMinimized(true)
-                        context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
+                        runCatching {
+                            context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
+                        }.onFailure {
+                            android.widget.Toast.makeText(
+                                context,
+                                "Overlay settings are unavailable on this device.",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }) {
                         Text("Allow Draw Over Apps")
                     }
@@ -1596,7 +1620,7 @@ private fun FloatingVoiceCallOrb(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1650, easing = FastOutSlowInEasing),
+            animation = tween(1200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "floating_ripple"
@@ -1675,8 +1699,8 @@ private fun FloatingVoiceCallOrb(
             Surface(
                 color = darkGlassPill,
                 border = BorderStroke(1.dp, darkGlassBorder),
-                shape = RoundedCornerShape(999.dp),
-                shadowElevation = 10.dp,
+                shape = RoundedCornerShape(8.dp),
+                shadowElevation = 2.dp,
                 modifier = Modifier
                     .heightIn(min = 52.dp)
                     .testTag("floating_voice_orb_quick_menu")
@@ -1812,8 +1836,8 @@ private fun FloatingVoiceCallOrb(
                 Surface(
                     color = darkGlassPill,
                     border = BorderStroke(1.dp, darkGlassBorder),
-                    shape = RoundedCornerShape(18.dp),
-                    shadowElevation = 10.dp,
+                    shape = RoundedCornerShape(8.dp),
+                    shadowElevation = 2.dp,
                     modifier = Modifier
                         .widthIn(min = 200.dp, max = 280.dp)
                         .clickable {
@@ -1883,8 +1907,8 @@ private fun FloatingVoiceCallOrb(
                                 offsetAnim.animateTo(
                                     targetValue = Offset(snapX, snapY),
                                     animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMediumLow
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMedium
                                     )
                                 )
                             }

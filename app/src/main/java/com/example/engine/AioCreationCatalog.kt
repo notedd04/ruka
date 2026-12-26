@@ -172,10 +172,11 @@ object AioCreationCatalog {
             Regex("""\bmuse\.(?:createplayer|compile|validate|direct|seedblock|defineseed|riot|posters|drawcanvas|tosvg|shadesolid)\b""").containsMatchIn(lower) ||
             lower.contains("aio.motionstage") ||
             lower.contains("aio.vector.createmotion")
+        val hasMotionMarker = Regex("""@kind\s+motion\b|name=["']aio-kind["'][^>]*content=["']motion["']|aio:motion-(?:play|pause|restart)""").containsMatchIn(lower)
         return when {
             lower.contains("pointflow") || lower.contains("pointscape") -> CreationCategory.OPEN_WORLD
             slideCount >= 3 -> CreationCategory.PRESENTATION
-            hasMuseMotion -> CreationCategory.MOTION_GRAPHIC
+            hasMuseMotion || hasMotionMarker -> CreationCategory.MOTION_GRAPHIC
             hasCanvas && (lower.contains("boid") || lower.contains("simulation") || lower.contains("particles")) -> CreationCategory.SIMULATION
             hasCanvas -> CreationCategory.GAME
             lower.contains("<nav") && (lower.contains("<footer") || lower.contains("hero")) -> CreationCategory.WEBSITE
@@ -251,7 +252,7 @@ object AioCreationCatalog {
         }
         val lines = text.lines()
         val header = Regex("^(kind|title|subtitle|lang)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
-        if (!header.matches(lines.first().trim())) return null
+        if (!header.matches(lines.firstOrNull()?.trim().orEmpty())) return null
         val fields = mutableMapOf<String, String>()
         var idx = 0
         while (idx < lines.size) {

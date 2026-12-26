@@ -169,6 +169,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
+@Composable
+private fun starTintOnSurface(): Color =
+    if (LocalAioVisualTokens.current.isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+
 private enum class CreationFilter(val label: String) {
     ALL("All"),
     STARRED("Starred"),
@@ -734,7 +738,7 @@ fun CreationsScreen(
             Box {
                 FloatingActionButton(
                     onClick = { fabMenuExpanded = true },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(8.dp),
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     elevation = FloatingActionButtonDefaults.elevation(
@@ -1425,7 +1429,7 @@ fun CreationsScreen(
     lightboxAsset?.let { asset ->
         Dialog(onDismissRequest = { lightboxAsset = null }) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
@@ -1445,7 +1449,7 @@ fun CreationsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(6.dp))
                         )
                     }
                     Text(
@@ -1485,7 +1489,7 @@ fun CreationsScreen(
         val posMs = if (isThisActive) audioPlaybackState.positionMs.coerceIn(0, durationMs) else 0
         Dialog(onDismissRequest = { audioPlayerAsset = null }) {
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
@@ -1494,7 +1498,7 @@ fun CreationsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .subtleCardShine(seedKey = asset.id)
                     ) {
                         ThumbnailRenderer(
@@ -1558,7 +1562,7 @@ fun CreationsScreen(
     videoPlayerAsset?.let { asset ->
         Dialog(onDismissRequest = { videoPlayerAsset = null }) {
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
@@ -1578,14 +1582,14 @@ fun CreationsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(6.dp))
                         )
                     } else {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(14.dp)),
+                                .clip(RoundedCornerShape(6.dp)),
                             contentAlignment = Alignment.Center
                         ) {
                             ThumbnailRenderer(
@@ -1792,7 +1796,7 @@ fun CreationsScreen(
                                     onClick = { onToggleStarDevFile(file.id) },
                                     modifier = Modifier.size(48.dp)
                                 ) {
-                                    Icon(Icons.Outlined.StarBorder, contentDescription = "Star $title to keep", tint = Color(0xFFFBBF24), modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Outlined.StarBorder, contentDescription = "Star $title to keep", tint = starTintOnSurface(), modifier = Modifier.size(20.dp))
                                 }
                             }
                         }
@@ -1826,7 +1830,7 @@ fun CreationsScreen(
                                     onClick = { onToggleStarAsset(asset.id) },
                                     modifier = Modifier.size(48.dp)
                                 ) {
-                                    Icon(Icons.Outlined.StarBorder, contentDescription = "Star $title to keep", tint = Color(0xFFFBBF24), modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Outlined.StarBorder, contentDescription = "Star $title to keep", tint = starTintOnSurface(), modifier = Modifier.size(20.dp))
                                 }
                             }
                         }
@@ -1952,7 +1956,7 @@ fun CreationsScreen(
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
@@ -2001,7 +2005,7 @@ fun CreationsScreen(
                             fontSize = 12.sp,
                             lineHeight = 17.sp
                         ),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(6.dp),
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -2129,7 +2133,7 @@ private fun InteractiveCreationCard(
         if (loaded != null) thumb = loaded
     }
 
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardShape = RoundedCornerShape(8.dp)
     val hairlineThickness = with(LocalDensity.current) { 1f.toDp() }
     Surface(
         shape = cardShape,
@@ -2203,14 +2207,13 @@ private fun InteractiveCreationCard(
                     onClick = onInstallApp,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(6.dp)
                         .size(48.dp)
                         .testTag("creations_install_${item.contentHash}")
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(Color(0x990C111B))
                     ) {
@@ -2218,7 +2221,7 @@ private fun InteractiveCreationCard(
                             imageVector = Icons.Outlined.InstallMobile,
                             contentDescription = "Install ${item.title} as standalone APK or shortcut",
                             tint = Color.White.copy(alpha = 0.92f),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
@@ -2227,14 +2230,13 @@ private fun InteractiveCreationCard(
                     onClick = onOpenInDusk,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(6.dp)
                         .size(48.dp)
                         .testTag("creations_dusk_${item.contentHash}")
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(Color(0x990C111B))
                     ) {
@@ -2242,7 +2244,7 @@ private fun InteractiveCreationCard(
                             imageVector = Icons.Outlined.Code,
                             contentDescription = "Open ${item.title} in Dusk Explorer",
                             tint = Color.White.copy(alpha = 0.92f),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
@@ -2327,10 +2329,7 @@ private fun InteractiveCreationCard(
 
             // Top-right action strip: explicit overflow button (48dp) + Star button (48dp)
             Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.align(Alignment.TopEnd),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -2342,7 +2341,7 @@ private fun InteractiveCreationCard(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(Color(0x990C111B))
                     ) {
@@ -2350,7 +2349,7 @@ private fun InteractiveCreationCard(
                             imageVector = Icons.Outlined.MoreVert,
                             contentDescription = "More actions for ${item.title}",
                             tint = Color.White.copy(alpha = 0.92f),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
@@ -2364,7 +2363,7 @@ private fun InteractiveCreationCard(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(if (item.starred) Color(0xCC181205) else Color(0x990C111B))
                     ) {
@@ -2372,7 +2371,7 @@ private fun InteractiveCreationCard(
                             imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
                             contentDescription = if (item.starred) "Remove star from ${item.title}" else "Star ${item.title} to keep permanently",
                             tint = if (item.starred) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.92f),
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
@@ -2381,7 +2380,7 @@ private fun InteractiveCreationCard(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 52.dp, end = 12.dp)
+                    .padding(top = 48.dp, end = 8.dp)
             ) {
                 DropdownMenu(
                     expanded = menuExpanded,
@@ -2393,7 +2392,7 @@ private fun InteractiveCreationCard(
                             Icon(
                                 imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
                                 contentDescription = null,
-                                tint = if (item.starred) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = if (item.starred) starTintOnSurface() else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         },
                         onClick = {
@@ -2565,7 +2564,7 @@ private fun MediaCreationCard(
         extractPaletteFromHtml("", if (isImage) CreationCategory.MOTION_GRAPHIC else CreationCategory.MUSIC_PLAYER)
     }
 
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardShape = RoundedCornerShape(8.dp)
     val hairlineThickness = with(LocalDensity.current) { 1f.toDp() }
     Surface(
         shape = cardShape,
@@ -2612,10 +2611,7 @@ private fun MediaCreationCard(
             }
 
             Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.align(Alignment.TopEnd),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -2627,7 +2623,7 @@ private fun MediaCreationCard(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(Color(0x7A070B14))
                     ) {
@@ -2635,7 +2631,7 @@ private fun MediaCreationCard(
                             imageVector = Icons.Outlined.MoreVert,
                             contentDescription = "More actions for ${item.title}",
                             tint = Color.White.copy(alpha = 0.92f),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
@@ -2649,7 +2645,7 @@ private fun MediaCreationCard(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(32.dp)
                             .clip(CircleShape)
                             .background(if (item.starred) Color(0xCC181205) else Color(0x7A070B14))
                     ) {
@@ -2657,7 +2653,7 @@ private fun MediaCreationCard(
                             imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
                             contentDescription = if (item.starred) "Remove star" else "Star to keep permanently",
                             tint = if (item.starred) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.92f),
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
@@ -2666,7 +2662,7 @@ private fun MediaCreationCard(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 52.dp, end = 12.dp)
+                    .padding(top = 48.dp, end = 8.dp)
             ) {
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                     DropdownMenuItem(
@@ -2675,7 +2671,7 @@ private fun MediaCreationCard(
                             Icon(
                                 imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
                                 contentDescription = null,
-                                tint = if (item.starred) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = if (item.starred) starTintOnSurface() else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         },
                         onClick = {
@@ -2798,7 +2794,7 @@ private fun CodeFileCreationRow(
                 Icon(
                     imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
                     contentDescription = if (item.starred) "Remove star" else "Star file to keep permanently",
-                    tint = if (item.starred) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (item.starred) starTintOnSurface() else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(19.dp)
                 )
             }
@@ -2813,7 +2809,7 @@ private fun CodeFileCreationRow(
                             Icon(
                                 imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
                                 contentDescription = null,
-                                tint = if (item.starred) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = if (item.starred) starTintOnSurface() else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         },
                         onClick = {

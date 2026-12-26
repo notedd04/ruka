@@ -493,7 +493,7 @@ class AioLocalShellEngine(
             "help" -> ShellExecOutput(
                 0,
                 """
-                Dusk Virtual OS v5 (/projects/<slug>/ · POSIX + PowerShell + AIO CLI)
+                Dusk Virtual OS · AIO v${com.example.BuildConfig.VERSION_NAME} (/projects/<slug>/ · POSIX + PowerShell + AIO CLI)
                 Navigation : pwd/gl, cd/sl <dir|/projects/<slug>|/home/dusk|/usr/share/dusk|/tmp>, ls/dir/gci [-la], tree [depth], find [-name glob], env
                 Files      : cat/gc <file>, head/tail [-n], sed -n 'a,bp', touch/ni, mkdir, cp, mv, rm/ri, wc, stat, grep/rg/sls
                 Storage    : df [-h], du [-sh] (4.00 GB Sparse DUSK_SYS)

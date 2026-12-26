@@ -186,9 +186,25 @@ class AnimationAndInterleavedTimelineTest {
             val skills = com.example.engine.AioSkillRegistry.matchSkills(p)
             assertTrue("Expected motion_director for '$p'", skills.any { it.id == "motion_director" })
             val brief = com.example.engine.AioSkillRegistry.buildDirectorBrief(p)
-            assertTrue("Expected ZERO-IMPORT window.Muse rule for '$p'", brief.contains("ZERO-IMPORT `window.Muse`"))
-            assertTrue("Expected Muse.validate check for '$p'", brief.contains("Muse.validate(doc)"))
+            assertTrue("Expected zero-import window.Muse guidance for '$p'", brief.contains("zero-import `window.Muse`"))
+            assertTrue("Expected Canvas 2D option for narrative scenes for '$p'", brief.contains("HTML5 `<canvas>` 2D"))
+            assertTrue("Expected @kind motion marker guidance for '$p'", brief.contains("@kind motion"))
+            assertTrue("Expected no copy/paste instruction for '$p'", brief.contains("copy/paste HTML"))
         }
+        val pureCanvasMotion = """
+            <!-- @kind motion -->
+            <!doctype html><html><body><canvas id="c"></canvas><script>
+            window.addEventListener('aio:motion-play', () => {});
+            window.addEventListener('aio:motion-pause', () => {});
+            window.addEventListener('aio:motion-restart', () => {});
+            requestAnimationFrame(() => {});
+            </script></body></html>
+        """.trimIndent()
+        assertEquals(
+            com.example.engine.CreationCategory.MOTION_GRAPHIC,
+            com.example.engine.AioCreationCatalog.inferFromCode(pureCanvasMotion)
+        )
+        assertTrue(LegacyHtmlNormalizer.isMotionStageHtml(pureCanvasMotion))
     }
 
     @Test

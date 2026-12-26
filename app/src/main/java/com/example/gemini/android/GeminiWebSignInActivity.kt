@@ -483,6 +483,17 @@ class GeminiWebSignInActivity : ComponentActivity() {
                                                     }
                                                 }
                                             }
+
+                                            override fun onRenderProcessGone(
+                                                view: WebView?,
+                                                detail: android.webkit.RenderProcessGoneDetail?
+                                            ): Boolean {
+                                                blockedOrErrored = true
+                                                statusText = "Browser process restarted. Tap Retry to continue signing in."
+                                                webViewRef = null
+                                                runCatching { view?.destroy() }
+                                                return true
+                                            }
                                         }
                                         loadUrl(GeminiProtocolConstants.ENDPOINT_APP)
                                     }

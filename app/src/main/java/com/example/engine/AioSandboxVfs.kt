@@ -926,28 +926,68 @@ class AioSandboxVfs(
         issues.isEmpty() to issues
     }
 
+    private data class CachedManifestIndex(
+        val rootPath: String,
+        val rootLastModified: Long,
+        val idxLastModified: Long,
+        val idxLength: Long,
+        val manifests: List<VfsManifest>
+    )
+
+    @Volatile
+    private var cachedManifestIndex: CachedManifestIndex? = null
+
     /**
      * Reads `/var/cache/dusk/projects.idx` manifest-only index cleanly (<100 ms for 300+ projects).
      */
     suspend fun listAllProjectManifests(): List<VfsManifest> = withContext(Dispatchers.IO) {
         val root = workRoot
         val idxFile = projectIndexCacheFile()
-        if (idxFile.exists()) {
+        val rootPath = root.absolutePath
+        val rootMtime = root.lastModified()
+        val idxExists = idxFile.exists()
+        val idxMtime = if (idxExists) idxFile.lastModified() else 0L
+        val idxLen = if (idxExists) idxFile.length() else 0L
+
+        val mem = cachedManifestIndex
+        if (mem != null &&
+            idxExists &&
+            mem.rootPath == rootPath &&
+            mem.rootLastModified == rootMtime &&
+            mem.idxLastModified == idxMtime &&
+            mem.idxLength == idxLen
+        ) {
+            return@withContext mem.manifests
+        }
+
+        if (idxExists) {
             val cached = runCatching {
                 val arr = JSONArray(idxFile.readText())
                 buildList {
                     for (i in 0 until arr.length()) {
                         val item = arr.optJSONObject(i) ?: continue
                         val slug = item.optString("slug")
-                        if (slug.isNotBlank() && File(root, "$slug/$MANIFEST_FILENAME").exists()) {
+                        if (slug.isNotBlank()) {
                             VfsManifest.fromJson(item.toString())?.let { add(it) }
                         }
                     }
-                }
+                }.sortedByDescending { it.updatedAtMillis }
             }.getOrNull()
-            val dirCount = root.listFiles().orEmpty().count { it.isDirectory && !it.name.startsWith(".") && File(it, MANIFEST_FILENAME).exists() }
-            if (cached != null && cached.size == dirCount) {
-                return@withContext cached.sortedByDescending { it.updatedAtMillis }
+            val dirEntries = root.listFiles().orEmpty()
+                .count { it.isDirectory && !it.name.startsWith(".") }
+            if (cached != null && cached.size <= dirEntries && (cached.isNotEmpty() || dirEntries == 0)) {
+                val verifyMissing = cached.size < dirEntries &&
+                    root.listFiles().orEmpty().any { it.isDirectory && !it.name.startsWith(".") && File(it, MANIFEST_FILENAME).exists() && cached.none { m -> m.slug == it.name } }
+                if (!verifyMissing) {
+                    cachedManifestIndex = CachedManifestIndex(
+                        rootPath = rootPath,
+                        rootLastModified = rootMtime,
+                        idxLastModified = idxMtime,
+                        idxLength = idxLen,
+                        manifests = cached
+                    )
+                    return@withContext cached
+                }
             }
         }
         rebuildProjectIndexSync(root)
@@ -959,11 +999,21 @@ class AioSandboxVfs(
             .filter { it.isDirectory && !it.name.startsWith(".") }
             .mapNotNull { dir -> readManifestFileInDir(dir) }
             .sortedByDescending { it.updatedAtMillis }
+        val idxFile = projectIndexCacheFile()
         runCatching {
             val arr = JSONArray()
             manifests.forEach { arr.put(it.toJson()) }
-            projectIndexCacheFile().writeText(arr.toString())
+            idxFile.writeText(arr.toString())
         }
+        cachedManifestIndex = if (idxFile.exists()) {
+            CachedManifestIndex(
+                rootPath = projectsRoot.absolutePath,
+                rootLastModified = projectsRoot.lastModified(),
+                idxLastModified = idxFile.lastModified(),
+                idxLength = idxFile.length(),
+                manifests = manifests
+            )
+        } else null
         return manifests
     }
 
@@ -986,6 +1036,7 @@ class AioSandboxVfs(
         }
         if (!replaced) list += newObj
         idxFile.writeText(JSONArray(list).toString())
+        cachedManifestIndex = null
     }
 
     suspend fun setStorageTarget(

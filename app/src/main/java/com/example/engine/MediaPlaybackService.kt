@@ -107,7 +107,9 @@ class MediaPlaybackService : Service() {
                 putExtra(EXTRA_QUEUE_JSON, queueJson)
                 putExtra(EXTRA_INDEX, startIndex)
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }
         }
 
         fun sendAction(context: Context, actionName: String, configure: Intent.() -> Unit = {}) {
@@ -504,10 +506,16 @@ class MediaPlaybackService : Service() {
             )
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        } else {
-            startForeground(NOTIF_ID, notification)
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+            true
+        }.getOrDefault(false)
+        if (!started) {
+            runCatching { stopSelf() }
         }
     }
 

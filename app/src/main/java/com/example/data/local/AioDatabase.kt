@@ -602,6 +602,9 @@ abstract class AioDatabase : RoomDatabase() {
                     """.trimIndent()
                 )
                 db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_chat_task_records_conversationId` ON `chat_task_records` (`conversationId`)"
+                )
+                db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_chat_task_records_updatedAtMillis` ON `chat_task_records` (`updatedAtMillis`)"
                 )
 
@@ -648,6 +651,9 @@ abstract class AioDatabase : RoomDatabase() {
                         PRIMARY KEY(`creationId`)
                     )
                     """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_creation_registry_creationId` ON `creation_registry` (`creationId`)"
                 )
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_creation_registry_projectId` ON `creation_registry` (`projectId`)"

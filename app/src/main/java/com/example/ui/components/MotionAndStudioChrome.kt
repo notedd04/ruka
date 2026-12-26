@@ -127,7 +127,7 @@ fun AioOrbitalEmblem(
         val cy = size.height / 2f
         val r = size.minDimension * 0.40f
         val strokeW = (size.minDimension * 0.095f).coerceAtLeast(1.5.dp.toPx())
-        val stroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val stroke = Stroke(width = strokeW, cap = StrokeCap.Square, join = StrokeJoin.Miter)
 
         // Subtle inner atmospheric sheen
         drawCircle(
@@ -209,7 +209,7 @@ fun VibrantStudioHeroBanner(
 
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 0.dp,
         modifier = modifier.fillMaxWidth()
@@ -238,7 +238,7 @@ fun VibrantStudioHeroBanner(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(6.dp),
                     modifier = Modifier.size(40.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -282,7 +282,7 @@ fun VibrantStudioHeroBanner(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = RoundedCornerShape(999.dp)
+                        shape = RoundedCornerShape(4.dp)
                     ) {
                         Text(
                             text = badge,
@@ -306,9 +306,9 @@ fun KineticIntroOverlay(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(180)),
-        exit = fadeOut(tween(320, easing = FastOutSlowInEasing)) +
-            scaleOut(targetScale = 1.02f, animationSpec = tween(320)),
+        enter = fadeIn(tween(110)),
+        exit = fadeOut(tween(180, easing = FastOutSlowInEasing)) +
+            scaleOut(targetScale = 1.015f, animationSpec = tween(180)),
         modifier = modifier
     ) {
         val strokeProgress = remember { Animatable(0f) }
@@ -334,52 +334,50 @@ fun KineticIntroOverlay(
                 letterAlpha[i].snapTo(0f)
             }
 
-            // Step 1: Precision vector stroke trace of the AIO Prism
+            // Step 1: Crisp precision stroke trace
             strokeProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
             )
             launch {
-                prismFacetsAlpha.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+                prismFacetsAlpha.animateTo(1f, tween(150, easing = FastOutSlowInEasing))
             }
 
-            // Step 2: Staggered falling squash-and-stretch kinetic letters (A -> I -> O)
+            // Step 2: Tight architectural drop-and-lock kinetic letters (A -> I -> O)
             for (i in 0..2) {
                 launch {
-                    delay(i * 95L)
-                    launch { letterAlpha[i].animateTo(1f, tween(110)) }
+                    delay(i * 55L)
+                    launch { letterAlpha[i].animateTo(1f, tween(80)) }
                     dropY[i].animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing)
                     )
-                    // Impact squash compression
-                    launch { scaleX[i].animateTo(1.26f, tween(70, easing = FastOutSlowInEasing)) }
-                    scaleY[i].animateTo(0.76f, tween(70, easing = FastOutSlowInEasing))
-                    // Elastic recovery bounce to natural proportion
+                    launch { scaleX[i].animateTo(1.12f, tween(45, easing = FastOutSlowInEasing)) }
+                    scaleY[i].animateTo(0.88f, tween(45, easing = FastOutSlowInEasing))
                     launch {
                         scaleX[i].animateTo(
                             targetValue = 1f,
                             animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioLowBouncy,
-                                stiffness = Spring.StiffnessMediumLow
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
                             )
                         )
                     }
                     scaleY[i].animateTo(
                         targetValue = 1f,
                         animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioLowBouncy,
-                            stiffness = Spring.StiffnessMediumLow
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
                         )
                     )
                 }
             }
 
-            // Step 3: Crisp "MOBILE" subtitle settle + clean auto-exit
-            delay(460L)
-            launch { mobileAlpha.animateTo(1f, tween(320, easing = FastOutSlowInEasing)) }
-            launch { mobileSpacing.animateTo(4f, tween(340, easing = FastOutSlowInEasing)) }
-            delay(950L)
+            // Step 3: Crisp "AIO MOBILE" settle + fast exit
+            delay(260L)
+            launch { mobileAlpha.animateTo(1f, tween(180, easing = FastOutSlowInEasing)) }
+            launch { mobileSpacing.animateTo(4f, tween(200, easing = FastOutSlowInEasing)) }
+            delay(520L)
             onDismiss()
         }
 
@@ -440,7 +438,7 @@ fun KineticIntroOverlay(
                         useCenter = false,
                         topLeft = Offset(cx - r, cy - r),
                         size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f),
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                        style = Stroke(width = strokeW, cap = StrokeCap.Square)
                     )
 
                     val arcAlpha = prismFacetsAlpha.value
@@ -474,12 +472,12 @@ fun KineticIntroOverlay(
                         drawPath(
                             path = traced1,
                             color = strokePrimary.copy(alpha = 0.95f),
-                            style = Stroke(width = strokeW * 0.92f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            style = Stroke(width = strokeW * 0.92f, cap = StrokeCap.Square, join = StrokeJoin.Miter)
                         )
                         drawPath(
                             path = traced2,
                             color = tokens.highlightRim.copy(alpha = 0.96f),
-                            style = Stroke(width = strokeW * 0.92f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            style = Stroke(width = strokeW * 0.92f, cap = StrokeCap.Square, join = StrokeJoin.Miter)
                         )
                     }
                 }
@@ -536,16 +534,16 @@ fun AuroraOrbitalHalo(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isActive) 2200 else 4800, easing = LinearEasing),
+            animation = tween(durationMillis = if (isActive) 1600 else 3600, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "halo_angle"
     )
     val breathe by infinite.animateFloat(
-        initialValue = if (extended) 0.94f else 0.99f,
-        targetValue = if (extended) 1.06f else 1.01f,
+        initialValue = if (extended) 0.97f else 0.99f,
+        targetValue = if (extended) 1.03f else 1.01f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "halo_breathe"
@@ -583,7 +581,7 @@ fun AuroraOrbitalHalo(
         }
         NeumorphicGlassIconBadge(
             size = size * 0.56f,
-            cornerRadius = size * 0.28f,
+            cornerRadius = size * 0.14f,
             highlighted = isActive,
             isMonogram = true,
             iconSize = size * 0.29f
@@ -617,7 +615,7 @@ fun StudioCard(
     Surface(
         color = containerColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(8.dp),
         border = BorderStroke(width = 1.dp, color = borderColor),
         tonalElevation = 0.dp,
         modifier = modifier
@@ -625,7 +623,7 @@ fun StudioCard(
             .then(
                 if (onClick != null) {
                     Modifier
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable(onClick = onClick)
                 } else {
                     Modifier
@@ -650,7 +648,7 @@ fun SegmentedPillRow(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(6.dp),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 6.dp)
@@ -658,20 +656,20 @@ fun SegmentedPillRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             val isDense = items.size >= 4
             items.forEachIndexed { idx, (tagSuffix, label) ->
                 val selected = idx == selectedIndex
                 Surface(
                     color = if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
-                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
-                    shape = RoundedCornerShape(8.dp),
+                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null,
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(4.dp))
                         .clickable { onSelect(idx) }
                         .testTag("${testTagPrefix}_$tagSuffix")
                 ) {
@@ -706,7 +704,7 @@ fun ShimmerWaveLoader(
         initialValue = -0.3f,
         targetValue = 1.3f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1350, easing = FastOutSlowInEasing),
+            animation = tween(860, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "shimmer_shift"
@@ -739,8 +737,8 @@ fun ShimmerWaveLoader(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(999.dp))
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {

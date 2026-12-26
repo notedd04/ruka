@@ -629,7 +629,7 @@ fun ReasoningStatusHeader(
 
     val chevronRotation by animateFloatAsState(
         targetValue = if (onOpenSummarySheet == null && isExpanded) 90f else 0f,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = tween(durationMillis = 110),
         label = "reasoning_chevron_rotation"
     )
 
@@ -678,7 +678,7 @@ fun ReasoningStatusHeader(
             AnimatedContent(
                 targetState = statusTextParts.first,
                 transitionSpec = {
-                    (fadeIn(tween(180)) togetherWith fadeOut(tween(120)))
+                    (fadeIn(tween(110)) togetherWith fadeOut(tween(80)))
                 },
                 label = "reasoning_status_label",
                 modifier = Modifier.weight(1f, fill = false)
@@ -734,8 +734,8 @@ fun ReasoningStatusHeader(
 
         AnimatedVisibility(
             visible = isExpanded && canOpenSummary,
-            enter = fadeIn(tween(160)) + expandVertically(tween(180)),
-            exit = fadeOut(tween(130)) + shrinkVertically(tween(150))
+            enter = fadeIn(tween(100)) + expandVertically(tween(120)),
+            exit = fadeOut(tween(85)) + shrinkVertically(tween(100))
         ) {
             val effectiveNodes = timelineNodes.ifEmpty {
                 listOf(

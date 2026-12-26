@@ -646,7 +646,8 @@ object DeviceActionHelper {
             else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
         }
         return try {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                ?: return DeviceActionOutcome(false, "Audio service unavailable.")
             val now = SystemClock.uptimeMillis()
             am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
             am.dispatchMediaKeyEvent(KeyEvent(now, now + 20, KeyEvent.ACTION_UP, keyCode, 0))
@@ -945,7 +946,8 @@ object DeviceActionHelper {
 
     fun toggleFlashlight(context: Context, state: String = "toggle"): DeviceActionOutcome {
         return try {
-            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                ?: return DeviceActionOutcome(false, "Camera service unavailable.")
             val cameraId = cm.cameraIdList.firstOrNull { id ->
                 val chars = cm.getCameraCharacteristics(id)
                 val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
@@ -985,7 +987,8 @@ object DeviceActionHelper {
 
     fun adjustVolume(context: Context, direction: String): DeviceActionOutcome {
         return try {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                ?: return DeviceActionOutcome(false, "Audio service unavailable.")
             val flag = AudioManager.FLAG_SHOW_UI
             when (direction.lowercase().trim()) {
                 "up", "louder", "increase" -> {
@@ -1017,7 +1020,8 @@ object DeviceActionHelper {
     fun copyToClipboard(context: Context, text: String): DeviceActionOutcome {
         if (text.isBlank()) return DeviceActionOutcome(false, "Nothing to copy.")
         return try {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: return DeviceActionOutcome(false, "Clipboard service unavailable.")
             cm.setPrimaryClip(ClipData.newPlainText("AIO", text))
             DeviceActionOutcome(true, "Copied to clipboard")
         } catch (e: Exception) {

@@ -9,7 +9,20 @@ class AioApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        val c = container
+        val c = try {
+            container
+        } catch (t: Throwable) {
+            runCatching {
+                val crashDir = java.io.File(filesDir, "aio_stability").apply { mkdirs() }
+                java.io.File(crashDir, "last_crash_report.txt").writeText(
+                    "AIO Startup Crash · ${java.util.Date()}\n" +
+                        "Thread: ${Thread.currentThread().name}\n\n" +
+                        "--- Stack Trace ---\n" +
+                        com.example.core.stability.StabilityRedactor.redact(t.stackTraceToString().take(8000))
+                )
+            }
+            throw t
+        }
         c.crashLoopGuard.markAppLaunched()
         c.crashLoopGuard.installUncaughtHandler()
         c.mainThreadWatchdog.start()

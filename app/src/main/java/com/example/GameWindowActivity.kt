@@ -356,12 +356,12 @@ class GameWindowActivity : ComponentActivity() {
         filePathCallback = null
         if (callback == null) return@registerForActivityResult
         val data = result.data
+        val clip = data?.clipData
+        val singleUri = data?.data
         val uris: Array<Uri>? = when {
             result.resultCode != RESULT_OK -> null
-            data?.clipData != null -> Array(data.clipData!!.itemCount) { i ->
-                data.clipData!!.getItemAt(i).uri
-            }
-            data?.data != null -> arrayOf(data.data!!)
+            clip != null -> Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+            singleUri != null -> arrayOf(singleUri)
             else -> null
         }
         callback.onReceiveValue(uris)
@@ -1268,7 +1268,7 @@ class GameWindowActivity : ComponentActivity() {
             .setContentText(body)
             .setAutoCancel(true)
             .build()
-        nm.notify((title.hashCode() and 0x7FFF) + 5000, notif)
+        runCatching { nm.notify((title.hashCode() and 0x7FFF) + 5000, notif) }
     }
 
     private fun triggerNativeHaptic(style: String) {
@@ -3459,8 +3459,8 @@ class GameWindowActivity : ComponentActivity() {
                     }
 
                     // Native fullscreen host for HTML5 <video> custom view
-                    if (customVideoView != null) {
-                        val videoHostView = customVideoView!!
+                    val videoHostView = customVideoView
+                    if (videoHostView != null) {
                         AndroidView(
                             factory = { ctx ->
                                 FrameLayout(ctx).apply {
@@ -3629,10 +3629,14 @@ class GameWindowActivity : ComponentActivity() {
                                     if (runtimeLogs.isNotEmpty() || runtimeErrors.isNotEmpty()) {
                                         OutlinedButton(
                                             onClick = {
-                                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                val payload = (runtimeErrors + runtimeLogs).distinct().joinToString("\n")
-                                                cm.setPrimaryClip(ClipData.newPlainText("$gameTitle Runtime Console", payload))
-                                                snapshotToast = "Console report copied"
+                                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                if (cm != null) {
+                                                    val payload = (runtimeErrors + runtimeLogs).distinct().joinToString("\n")
+                                                    cm.setPrimaryClip(ClipData.newPlainText("$gameTitle Runtime Console", payload))
+                                                    snapshotToast = "Console report copied"
+                                                } else {
+                                                    snapshotToast = "Clipboard unavailable"
+                                                }
                                             },
                                             modifier = Modifier.testTag("app_console_copy_btn")
                                         ) {
@@ -3803,17 +3807,21 @@ class GameWindowActivity : ComponentActivity() {
                                 TextButton(onClick = {
                                     pendingDownloadConfirm = null
                                     runCatching {
-                                        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                                        val req = DownloadManager.Request(Uri.parse(dl.url)).apply {
-                                            if (!dl.mimeType.isNullOrBlank()) setMimeType(dl.mimeType)
-                                            if (!dl.userAgent.isNullOrBlank()) addRequestHeader("User-Agent", dl.userAgent)
-                                            setTitle(dl.fileName)
-                                            setDescription("Downloading from $currentTitle")
-                                            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, dl.fileName)
+                                        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                                        if (dm == null) {
+                                            snapshotToast = "Download manager unavailable"
+                                        } else {
+                                            val req = DownloadManager.Request(Uri.parse(dl.url)).apply {
+                                                if (!dl.mimeType.isNullOrBlank()) setMimeType(dl.mimeType)
+                                                if (!dl.userAgent.isNullOrBlank()) addRequestHeader("User-Agent", dl.userAgent)
+                                                setTitle(dl.fileName)
+                                                setDescription("Downloading from $currentTitle")
+                                                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, dl.fileName)
+                                            }
+                                            dm.enqueue(req)
+                                            snapshotToast = "Downloading ${dl.fileName}"
                                         }
-                                        dm.enqueue(req)
-                                        snapshotToast = "Downloading ${dl.fileName}"
                                     }.onFailure {
                                         snapshotToast = "Unable to start download"
                                     }

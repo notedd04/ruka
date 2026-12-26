@@ -244,10 +244,10 @@ fun AppInstallWizardDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(10.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation = 6.dp,
+            tonalElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
@@ -622,11 +622,12 @@ fun AppInstallWizardDialog(
                                     }
                                 }
                                 verifiedApk != null -> {
-                                    val apk = verifiedApk!!
+                                    val apk = verifiedApk
+                                    if (apk != null) {
                                     Surface(
-                                        shape = RoundedCornerShape(18.dp),
-                                        color = Color(0xFF10B981).copy(alpha = 0.12f),
-                                        border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Column(
@@ -640,7 +641,7 @@ fun AppInstallWizardDialog(
                                                 Icon(
                                                     Icons.Outlined.VerifiedUser,
                                                     contentDescription = "AIO signature verified",
-                                                    tint = Color(0xFF10B981),
+                                                    tint = MaterialTheme.colorScheme.primary,
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                                 Text(
@@ -670,6 +671,7 @@ fun AppInstallWizardDialog(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                    }
                                     }
                                 }
                             }

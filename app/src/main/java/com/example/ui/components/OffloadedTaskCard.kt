@@ -111,7 +111,7 @@ fun OffloadedTaskCard(
         color = surfaceColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, borderColor),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(8.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("offloaded_task_card_${task.taskId}")
@@ -180,7 +180,7 @@ fun OffloadedTaskCard(
                 Surface(
                     color = phaseColor.copy(alpha = if (tokens.isDark) 0.16f else 0.12f),
                     border = BorderStroke(0.8.dp, phaseColor.copy(alpha = 0.38f)),
-                    shape = RoundedCornerShape(999.dp)
+                    shape = RoundedCornerShape(4.dp)
                 ) {
                     Text(
                         text = task.phase.label.uppercase(),
@@ -218,7 +218,7 @@ fun OffloadedTaskCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(3.dp)
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(RoundedCornerShape(2.dp))
                 )
             }
 
@@ -365,7 +365,7 @@ fun OffloadedTaskCard(
                     contentPadding = PaddingValues(vertical = 2.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(task.localScreenshotPaths, key = { it }) { path ->
+                    items(task.localScreenshotPaths.distinct(), key = { it }) { path ->
                         OffloadScreenshotThumbnail(
                             path = path,
                             onClick = { previewScreenshotPath = path }

@@ -1771,30 +1771,35 @@ class MainWorkspaceViewModel(
                 return Result.failure(IllegalArgumentException("Paste a non-empty workspace JSON bundle."))
             }
             return try {
-                val moshi = com.squareup.moshi.Moshi.Builder().build()
-                val root = moshi.adapter(Any::class.java).fromJson(trimmed)
-                    ?: return Result.failure(IllegalArgumentException("Empty workspace JSON."))
-                val rawItems: List<Map<*, *>> = when (root) {
-                    is List<*> -> root.filterIsInstance<Map<*, *>>()
-                    is Map<*, *> -> {
-                        val wsList = root["workspaces"] as? List<*>
-                        wsList?.filterIsInstance<Map<*, *>>() ?: listOf(root)
+                val parsedRoot = kotlinx.serialization.json.Json.parseToJsonElement(trimmed)
+                val rawObjects: List<kotlinx.serialization.json.JsonObject> = when (parsedRoot) {
+                    is kotlinx.serialization.json.JsonArray ->
+                        parsedRoot.mapNotNull { it as? kotlinx.serialization.json.JsonObject }
+                    is kotlinx.serialization.json.JsonObject -> {
+                        val wsArray = parsedRoot["workspaces"] as? kotlinx.serialization.json.JsonArray
+                        if (wsArray != null) {
+                            wsArray.mapNotNull { it as? kotlinx.serialization.json.JsonObject }
+                        } else {
+                            listOf(parsedRoot)
+                        }
                     }
                     else -> emptyList()
                 }
-                val parsed = rawItems.mapNotNull { w ->
-                    val name = (w["name"] as? String)?.trim().orEmpty()
+                fun kotlinx.serialization.json.JsonObject.str(key: String): String {
+                    val prim = this[key] as? kotlinx.serialization.json.JsonPrimitive ?: return ""
+                    return if (prim is kotlinx.serialization.json.JsonNull) "" else prim.content.trim()
+                }
+                val parsed = rawObjects.mapNotNull { w ->
+                    val name = w.str("name")
                     if (name.isBlank()) return@mapNotNull null
-                    val target = (w["projectTarget"] as? String)?.trim().orEmpty().ifBlank {
-                        (w["godotProjectName"] as? String)?.trim().orEmpty()
-                    }
+                    val target = w.str("projectTarget").ifBlank { w.str("godotProjectName") }
                     WorkspaceEntity(
-                        id = (w["id"] as? String)?.trim().orEmpty().ifBlank { "ws_${UUID.randomUUID().toString().take(8)}" },
+                        id = w.str("id").ifBlank { "ws_${UUID.randomUUID().toString().take(8)}" },
                         name = name,
-                        description = (w["description"] as? String)?.trim().orEmpty(),
-                        systemInstructions = (w["systemInstructions"] as? String)?.trim().orEmpty(),
+                        description = w.str("description"),
+                        systemInstructions = w.str("systemInstructions"),
                         projectTarget = target,
-                        remoteEndpoint = (w["remoteEndpoint"] as? String)?.trim().orEmpty()
+                        remoteEndpoint = w.str("remoteEndpoint")
                     )
                 }
                 if (parsed.isEmpty()) {

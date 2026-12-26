@@ -39,14 +39,6 @@
 -dontwarn androidx.credentials.**
 -dontwarn org.conscrypt.**
 
-# Preserve Moshi adapters and JSON models
--keep class com.squareup.moshi.** { *; }
--dontwarn com.squareup.moshi.**
--keepclassmembers class * {
-    @com.squareup.moshi.Json *;
-    @com.squareup.moshi.JsonClass *;
-}
-
 # OkHttp & Okio
 -dontwarn okhttp3.**
 -dontwarn okio.**

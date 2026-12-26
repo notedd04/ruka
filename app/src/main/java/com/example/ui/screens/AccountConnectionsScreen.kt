@@ -26,13 +26,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoStories
-import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.rounded.Add
@@ -200,7 +197,7 @@ fun AccountConnectionsScreen(
                     else -> MaterialTheme.colorScheme.outline
                 }
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
@@ -278,7 +275,7 @@ fun AccountConnectionsScreen(
             // 2. Gemini Session Health & Live Usage Meters Card
             item(key = "gemini_session_health") {
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth().testTag("profile_gemini_health_card")
@@ -376,7 +373,12 @@ fun AccountConnectionsScreen(
                                 ) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Reconnect")
+                                    Text(
+                                        text = "Reconnect",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                                 OutlinedButton(
                                     enabled = !isSyncingUsage && isOnline,
@@ -411,7 +413,12 @@ fun AccountConnectionsScreen(
                                 ) {
                                     Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text(if (isSyncingUsage) "Syncing…" else "Sync now")
+                                    Text(
+                                        text = if (isSyncingUsage) "Syncing…" else "Sync now",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         } else {
@@ -453,16 +460,6 @@ fun AccountConnectionsScreen(
                             label = "Extensions",
                             active = GeminiCapability.EXTENSIONS in caps || workspaceSnapshot.statuses.any { it.connected },
                             icon = Icons.Outlined.Extension
-                        )
-                        AioCapabilityChip(
-                            label = "Notebooks",
-                            active = GeminiCapability.NOTEBOOKS in caps,
-                            icon = Icons.Outlined.AutoStories
-                        )
-                        AioCapabilityChip(
-                            label = "Scheduled",
-                            active = activeWebAcct != null,
-                            icon = Icons.Outlined.Schedule
                         )
                         AioCapabilityChip(
                             label = "Media library",
@@ -571,24 +568,6 @@ fun AccountConnectionsScreen(
                     onTriggerCloudSync = onTriggerCloudSync,
                     onSignOutClearCache = onSignOutClearCache
                 )
-            }
-
-            item(key = "firebase_identity_status") {
-                val activeCount = workspaceSnapshot.statuses.count { it.connected }
-                AioSettingsGroup(title = "Cloud sync") {
-                    AioSettingsRow(
-                        title = "Firebase sync",
-                        subtitle = if (currentUser != null) {
-                            "Signed in · $activeCount connected services syncing"
-                        } else {
-                            "Local only until you sign in with Google"
-                        },
-                        badgeText = if (currentUser != null) "Synced" else "Local",
-                        badgeTone = if (currentUser != null) AioBadgeTone.POSITIVE else AioBadgeTone.NEUTRAL,
-                        icon = Icons.Outlined.CloudSync,
-                        showChevron = false
-                    )
-                }
             }
 
             if (preferences.developerMode) {

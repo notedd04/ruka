@@ -58,7 +58,7 @@ class FloatingVoiceOverlayService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var coordinator: VoiceCallSessionCoordinator
-    private lateinit var windowManager: WindowManager
+    private var windowManager: WindowManager? = null
 
     private var stateJob: Job? = null
     private var overlayContainer: LinearLayout? = null
@@ -81,7 +81,11 @@ class FloatingVoiceOverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         coordinator = AioContainer.getInstance(applicationContext).voiceSessionCoordinator
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        windowManager = getSystemService(WINDOW_SERVICE) as? WindowManager
+        if (windowManager == null) {
+            stopSelfSafe()
+            return
+        }
         ensureNotificationChannel()
     }
 
@@ -133,7 +137,7 @@ class FloatingVoiceOverlayService : Service() {
                 runCatching { startForeground(NOTIFICATION_ID, notification) }
             }
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            runCatching { startForeground(NOTIFICATION_ID, notification) }
         }
 
         observeCoordinatorState()
@@ -152,8 +156,8 @@ class FloatingVoiceOverlayService : Service() {
                     return@collect
                 }
 
-                val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(NOTIFICATION_ID, buildNotification(voiceState))
+                val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
+                runCatching { nm?.notify(NOTIFICATION_ID, buildNotification(voiceState)) }
 
                 val shouldShowSystemOrb = !isForeground &&
                     voiceState.isMinimized &&
@@ -499,7 +503,7 @@ class FloatingVoiceOverlayService : Service() {
                 val maxY = (screenHeight - (if (isPanelExpanded) (240 * density).toInt() else orbDiameterPx) - (36 * density).toInt())
                     .coerceAtLeast((36 * density).toInt())
                 p.y = p.y.coerceIn((36 * density).toInt(), maxY)
-                runCatching { windowManager.updateViewLayout(container, p) }
+                runCatching { windowManager?.updateViewLayout(container, p) }
             }
         }
 
@@ -538,7 +542,7 @@ class FloatingVoiceOverlayService : Service() {
                         val maxY = (screenHeight - orbDiameterPx - (56 * density).toInt()).coerceAtLeast(64)
                         currentParams.x = (startX + dx.toInt()).coerceIn(marginPx, maxX)
                         currentParams.y = (startY + dy.toInt()).coerceIn((36 * density).toInt(), maxY)
-                        runCatching { windowManager.updateViewLayout(container, currentParams) }
+                        runCatching { windowManager?.updateViewLayout(container, currentParams) }
                     }
                     true
                 }
@@ -564,7 +568,7 @@ class FloatingVoiceOverlayService : Service() {
         container.addView(orbRow)
         container.addView(panelCard)
         overlayContainer = container
-        runCatching { windowManager.addView(container, params) }
+        runCatching { windowManager?.addView(container, params) }
     }
 
     private fun showTransientPanelLine(message: String) {
@@ -580,7 +584,7 @@ class FloatingVoiceOverlayService : Service() {
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
                 params.x = anim.animatedValue as Int
-                runCatching { windowManager.updateViewLayout(view, params) }
+                runCatching { windowManager?.updateViewLayout(view, params) }
             }
             start()
         }
@@ -599,7 +603,7 @@ class FloatingVoiceOverlayService : Service() {
         panelCaptionText = null
         muteButtonView = null
         overlayContainer?.let { view ->
-            runCatching { windowManager.removeView(view) }
+            runCatching { windowManager?.removeView(view) }
         }
         overlayContainer = null
         layoutParams = null
@@ -614,12 +618,12 @@ class FloatingVoiceOverlayService : Service() {
             )
             putExtra(EXTRA_EXPAND_VOICE, expandVoice)
         }
-        startActivity(intent)
+        runCatching { startActivity(intent) }
     }
 
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val existing = nm.getNotificationChannel(CHANNEL_ID)
             if (existing == null) {
                 val channel = NotificationChannel(
