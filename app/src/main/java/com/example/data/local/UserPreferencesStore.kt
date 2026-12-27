@@ -10,11 +10,17 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.ProcessIdentity
+import com.example.engine.AtomicDiskWriter
 import com.example.ui.theme.IconCostume
 import com.example.ui.theme.ThemePreference
 import com.example.ui.theme.ThemeProfile
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
+import java.io.File
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "aio_mobile_prefs")
 
@@ -212,9 +218,30 @@ data class AppPreferences(
 )
 
 class UserPreferencesStore(context: Context) {
-    private val store = context.applicationContext.dataStore
+    private val appContext = context.applicationContext
+    private val isWorkerProcess = ProcessIdentity.isWorkerProcess(appContext)
+    private val snapshotFile = File(appContext.filesDir, "aio_prefs_snapshot.json")
+    private val store: DataStore<Preferences>? = if (isWorkerProcess) null else appContext.dataStore
 
-    val preferences: Flow<AppPreferences> = store.data.map { prefs ->
+    val preferences: Flow<AppPreferences> = if (store != null) {
+        store.data.map { prefs ->
+            mapPreferences(prefs).also { writeSnapshot(it) }
+        }
+    } else {
+        flow {
+            var lastModified = -1L
+            while (true) {
+                val curMod = if (snapshotFile.exists()) snapshotFile.lastModified() else 0L
+                if (curMod != lastModified) {
+                    lastModified = curMod
+                    emit(readSnapshot())
+                }
+                delay(750L)
+            }
+        }
+    }
+
+    private fun mapPreferences(prefs: Preferences): AppPreferences {
         val themeStr = prefs[KEY_THEME] ?: ThemePreference.SYSTEM.name
         val theme = ThemePreference.entries.firstOrNull { it.name == themeStr } ?: ThemePreference.SYSTEM
 
@@ -244,7 +271,7 @@ class UserPreferencesStore(context: Context) {
         val storedModelId = prefs[KEY_SELECTED_MODEL_ID]?.takeIf { it.isNotBlank() } ?: "gemini-4-hydrogen"
         val storedProviderId = prefs[KEY_SELECTED_PROVIDER_ID]?.takeIf { it.isNotBlank() } ?: "gemini"
 
-        AppPreferences(
+        return AppPreferences(
             themePreference = theme,
             themeProfile = themeProfile,
             iconCostume = iconCostume,
@@ -298,12 +325,66 @@ class UserPreferencesStore(context: Context) {
         )
     }
 
+    private fun writeSnapshot(appPrefs: AppPreferences) {
+        runCatching {
+            val json = JSONObject().apply {
+                put("developerMode", appPrefs.developerMode)
+                put("autoApproveActions", appPrefs.autoApproveActions)
+                put("aioTier", appPrefs.aioTier.name)
+                put("activeWorkspaceId", appPrefs.activeWorkspaceId)
+                put("remoteCompanionUrl", appPrefs.remoteCompanionUrl)
+                put("selectedModelId", appPrefs.selectedModelId)
+                put("selectedProviderId", appPrefs.selectedProviderId)
+                put("defaultStorageBackend", appPrefs.defaultStorageBackend.id)
+                put("geminiConnectionMode", appPrefs.geminiConnectionMode.id)
+                put("webSessionLimitPolicy", appPrefs.webSessionLimitPolicy.id)
+                put("activeWebAccountId", appPrefs.activeWebAccountId)
+                put("allowPollinationsImageFallback", appPrefs.allowPollinationsImageFallback)
+                put("githubCodespacesUser", appPrefs.githubCodespacesUser)
+                put("workspaceRepoFullName", appPrefs.workspaceRepoFullName)
+                put("workspaceBootstrapped", appPrefs.workspaceBootstrapped)
+            }
+            AtomicDiskWriter.writeTextAtomically(snapshotFile, json.toString())
+        }
+    }
+
+    private fun readSnapshot(): AppPreferences {
+        if (!snapshotFile.exists()) return AppPreferences()
+        return runCatching {
+            val obj = JSONObject(snapshotFile.readText(Charsets.UTF_8))
+            val tierName = obj.optString("aioTier", AioTier.HIGH.name)
+            val tier = AioTier.entries.firstOrNull { it.name == tierName } ?: AioTier.HIGH
+            AppPreferences(
+                developerMode = obj.optBoolean("developerMode", false),
+                autoApproveActions = obj.optBoolean("autoApproveActions", false),
+                aioTier = tier,
+                activeWorkspaceId = obj.optString("activeWorkspaceId", "ws_aio_dev"),
+                remoteCompanionUrl = obj.optString("remoteCompanionUrl", ""),
+                selectedModelId = obj.optString("selectedModelId", "gemini-4-hydrogen"),
+                selectedProviderId = obj.optString("selectedProviderId", "gemini"),
+                defaultStorageBackend = ProjectStorageBackend.fromId(obj.optString("defaultStorageBackend")),
+                geminiConnectionMode = GeminiConnectionMode.fromId(obj.optString("geminiConnectionMode")),
+                webSessionLimitPolicy = WebSessionLimitPolicy.fromId(obj.optString("webSessionLimitPolicy")),
+                activeWebAccountId = obj.optString("activeWebAccountId", ""),
+                allowPollinationsImageFallback = obj.optBoolean("allowPollinationsImageFallback", false),
+                githubCodespacesUser = obj.optString("githubCodespacesUser", ""),
+                workspaceRepoFullName = obj.optString("workspaceRepoFullName", ""),
+                workspaceBootstrapped = obj.optBoolean("workspaceBootstrapped", false)
+            )
+        }.getOrDefault(AppPreferences())
+    }
+
+    private suspend inline fun editStore(crossinline block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
+        val activeStore = store ?: return
+        activeStore.edit { block(it) }
+    }
+
     suspend fun setTheme(theme: ThemePreference) {
-        store.edit { it[KEY_THEME] = theme.name }
+        editStore { it[KEY_THEME] = theme.name }
     }
 
     suspend fun setThemeProfile(profile: ThemeProfile) {
-        store.edit {
+        editStore {
             it[KEY_THEME_PROFILE] = profile.name
             it[KEY_DYNAMIC_COLOR] = false
             it[KEY_USE_GOOGLE_AVATAR_ACCENT] = false
@@ -311,19 +392,19 @@ class UserPreferencesStore(context: Context) {
     }
 
     suspend fun setIconCostume(costume: IconCostume) {
-        store.edit { it[KEY_ICON_COSTUME] = costume.name }
+        editStore { it[KEY_ICON_COSTUME] = costume.name }
     }
 
     suspend fun setDynamicColor(enabled: Boolean) {
-        store.edit { it[KEY_DYNAMIC_COLOR] = enabled }
+        editStore { it[KEY_DYNAMIC_COLOR] = enabled }
     }
 
     suspend fun setUseGoogleAvatarAccent(enabled: Boolean) {
-        store.edit { it[KEY_USE_GOOGLE_AVATAR_ACCENT] = enabled }
+        editStore { it[KEY_USE_GOOGLE_AVATAR_ACCENT] = enabled }
     }
 
     suspend fun setAvatarAccentColors(primaryArgb: Long, secondaryArgb: Long) {
-        store.edit {
+        editStore {
             it[KEY_AVATAR_PRIMARY_ARGB] = primaryArgb
             it[KEY_AVATAR_SECONDARY_ARGB] = secondaryArgb
         }
@@ -335,7 +416,7 @@ class UserPreferencesStore(context: Context) {
         email: String,
         avatarPath: String? = null
     ) {
-        store.edit {
+        editStore {
             it[KEY_CACHED_GOOGLE_UID] = uid
             it[KEY_CACHED_GOOGLE_NAME] = name
             it[KEY_CACHED_GOOGLE_EMAIL] = email
@@ -346,7 +427,7 @@ class UserPreferencesStore(context: Context) {
     }
 
     suspend fun clearCachedGoogleProfile() {
-        store.edit {
+        editStore {
             it.remove(KEY_CACHED_GOOGLE_UID)
             it.remove(KEY_CACHED_GOOGLE_NAME)
             it.remove(KEY_CACHED_GOOGLE_EMAIL)
@@ -357,64 +438,64 @@ class UserPreferencesStore(context: Context) {
     }
 
     suspend fun setGithubCodespacesUser(username: String) {
-        store.edit { it[KEY_GITHUB_CODESPACES_USER] = username.trim() }
+        editStore { it[KEY_GITHUB_CODESPACES_USER] = username.trim() }
     }
 
     suspend fun setHasSeenSignInPrompt(seen: Boolean) {
-        store.edit { it[KEY_HAS_SEEN_SIGN_IN_PROMPT] = seen }
+        editStore { it[KEY_HAS_SEEN_SIGN_IN_PROMPT] = seen }
     }
 
     suspend fun setDeveloperMode(enabled: Boolean) {
-        store.edit { it[KEY_DEVELOPER_MODE] = enabled }
+        editStore { it[KEY_DEVELOPER_MODE] = enabled }
     }
 
     suspend fun setAutoApproveActions(enabled: Boolean) {
-        store.edit { it[KEY_AUTO_APPROVE_ACTIONS] = enabled }
+        editStore { it[KEY_AUTO_APPROVE_ACTIONS] = enabled }
     }
 
     suspend fun setAioTier(tier: AioTier) {
-        store.edit { it[KEY_AIO_TIER] = tier.name }
+        editStore { it[KEY_AIO_TIER] = tier.name }
     }
 
     suspend fun setRequirePaidApproval(enabled: Boolean) {
-        store.edit { it[KEY_PAID_APPROVAL] = enabled }
+        editStore { it[KEY_PAID_APPROVAL] = enabled }
     }
 
     suspend fun setActiveWorkspace(workspaceId: String) {
-        store.edit { it[KEY_ACTIVE_WORKSPACE] = workspaceId }
+        editStore { it[KEY_ACTIVE_WORKSPACE] = workspaceId }
     }
 
     suspend fun setRemoteCompanionUrl(url: String) {
-        store.edit { it[KEY_REMOTE_URL] = url.trim() }
+        editStore { it[KEY_REMOTE_URL] = url.trim() }
     }
 
     suspend fun setVoiceNaturalnessMode(mode: VoiceNaturalnessMode) {
-        store.edit { it[KEY_VOICE_MODE] = mode.name }
+        editStore { it[KEY_VOICE_MODE] = mode.name }
     }
 
     suspend fun setGeminiVoiceName(voiceName: String) {
-        store.edit {
+        editStore {
             it[KEY_GEMINI_VOICE_NAME] = com.example.ai.GeminiFirebaseAdapter.normalizeGeminiVoiceName(voiceName)
         }
     }
 
     suspend fun setVoiceInputEngine(engine: VoiceInputEngine) {
-        store.edit { it[KEY_VOICE_INPUT_ENGINE] = engine.name }
+        editStore { it[KEY_VOICE_INPUT_ENGINE] = engine.name }
     }
 
     suspend fun setVoiceTuning(rate: Float, pitch: Float) {
-        store.edit {
+        editStore {
             it[KEY_VOICE_RATE] = rate.coerceIn(0.65f, 1.55f)
             it[KEY_VOICE_PITCH] = pitch.coerceIn(0.70f, 1.35f)
         }
     }
 
     suspend fun setSystemOverlayEnabled(enabled: Boolean) {
-        store.edit { it[KEY_SYSTEM_OVERLAY] = enabled }
+        editStore { it[KEY_SYSTEM_OVERLAY] = enabled }
     }
 
     suspend fun setExtendedVisuals(enabled: Boolean) {
-        store.edit { it[KEY_EXTENDED_VISUALS] = enabled }
+        editStore { it[KEY_EXTENDED_VISUALS] = enabled }
     }
 
     suspend fun setSelectedModel(modelId: String, providerId: String) {
@@ -426,18 +507,18 @@ class UserPreferencesStore(context: Context) {
             cleanModel
         }
         if (normalizedId.isBlank() || cleanProvider.isBlank()) return
-        store.edit {
+        editStore {
             it[KEY_SELECTED_MODEL_ID] = normalizedId
             it[KEY_SELECTED_PROVIDER_ID] = cleanProvider
         }
     }
 
     suspend fun setUnstarredRetentionDays(days: Int) {
-        store.edit { it[KEY_UNSTARRED_RETENTION_DAYS] = days.coerceIn(0, 90) }
+        editStore { it[KEY_UNSTARRED_RETENTION_DAYS] = days.coerceIn(0, 90) }
     }
 
     suspend fun setCustomWallpaperColors(primaryArgb: Long, secondaryArgb: Long) {
-        store.edit {
+        editStore {
             it[KEY_WALLPAPER_PRIMARY_ARGB] = primaryArgb
             it[KEY_WALLPAPER_SECONDARY_ARGB] = secondaryArgb
             if (primaryArgb != 0L) {
@@ -447,28 +528,28 @@ class UserPreferencesStore(context: Context) {
     }
 
     suspend fun setWorkspaceRepoState(repoFullName: String, bootstrapped: Boolean) {
-        store.edit {
+        editStore {
             it[KEY_WORKSPACE_REPO_FULL_NAME] = repoFullName.trim()
             it[KEY_WORKSPACE_BOOTSTRAPPED] = bootstrapped
         }
     }
 
     suspend fun setSyncedSecretNames(names: List<String>, syncedAtMillis: Long) {
-        store.edit {
+        editStore {
             it[KEY_SYNCED_SECRET_NAMES_CSV] = names.distinct().joinToString(",")
             it[KEY_LAST_SECRET_SYNC_MILLIS] = syncedAtMillis
         }
     }
 
     suspend fun setShowUnstarredDrafts(enabled: Boolean) {
-        store.edit { it[KEY_SHOW_UNSTARRED_DRAFTS] = enabled }
+        editStore { it[KEY_SHOW_UNSTARRED_DRAFTS] = enabled }
     }
 
     suspend fun setDefaultStorageBackend(
         backend: ProjectStorageBackend,
         markChosen: Boolean = true
     ) {
-        store.edit {
+        editStore {
             it[KEY_DEFAULT_STORAGE_BACKEND] = backend.id
             if (markChosen) {
                 it[KEY_HAS_CHOSEN_STORAGE_BACKEND] = true
@@ -477,39 +558,39 @@ class UserPreferencesStore(context: Context) {
     }
 
     suspend fun setHasChosenProjectStorageBackend(chosen: Boolean) {
-        store.edit { it[KEY_HAS_CHOSEN_STORAGE_BACKEND] = chosen }
+        editStore { it[KEY_HAS_CHOSEN_STORAGE_BACKEND] = chosen }
     }
 
     suspend fun setGeminiConnectionMode(mode: GeminiConnectionMode) {
-        store.edit { it[KEY_GEMINI_CONNECTION_MODE] = mode.id }
+        editStore { it[KEY_GEMINI_CONNECTION_MODE] = mode.id }
     }
 
     suspend fun setWebSessionLimitPolicy(policy: WebSessionLimitPolicy) {
-        store.edit { it[KEY_WEB_SESSION_LIMIT_POLICY] = policy.id }
+        editStore { it[KEY_WEB_SESSION_LIMIT_POLICY] = policy.id }
     }
 
     suspend fun setMediaCacheLimitMb(limitMb: Int) {
-        store.edit { it[KEY_MEDIA_CACHE_LIMIT_MB] = limitMb.coerceIn(16, 512) }
+        editStore { it[KEY_MEDIA_CACHE_LIMIT_MB] = limitMb.coerceIn(16, 512) }
     }
 
     suspend fun setActiveWebAccountId(accountId: String) {
-        store.edit { it[KEY_ACTIVE_WEB_ACCOUNT_ID] = accountId.trim() }
+        editStore { it[KEY_ACTIVE_WEB_ACCOUNT_ID] = accountId.trim() }
     }
 
     suspend fun setReducedMotionEnabled(enabled: Boolean) {
-        store.edit { it[KEY_REDUCED_MOTION] = enabled }
+        editStore { it[KEY_REDUCED_MOTION] = enabled }
     }
 
     suspend fun setLeftHandedTrayEnabled(enabled: Boolean) {
-        store.edit { it[KEY_LEFT_HANDED_TRAY] = enabled }
+        editStore { it[KEY_LEFT_HANDED_TRAY] = enabled }
     }
 
     suspend fun setDeveloperFrameLoggerEnabled(enabled: Boolean) {
-        store.edit { it[KEY_DEV_FRAME_LOGGER] = enabled }
+        editStore { it[KEY_DEV_FRAME_LOGGER] = enabled }
     }
 
     suspend fun setAllowPollinationsImageFallback(enabled: Boolean) {
-        store.edit { it[KEY_ALLOW_POLLINATIONS_IMAGE_FALLBACK] = enabled }
+        editStore { it[KEY_ALLOW_POLLINATIONS_IMAGE_FALLBACK] = enabled }
     }
 
     private companion object {

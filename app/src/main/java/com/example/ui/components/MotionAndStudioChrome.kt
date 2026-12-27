@@ -209,7 +209,7 @@ fun VibrantStudioHeroBanner(
 
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 0.dp,
         modifier = modifier.fillMaxWidth()
@@ -238,7 +238,7 @@ fun VibrantStudioHeroBanner(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.size(40.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -577,7 +577,7 @@ fun StudioCard(
     Surface(
         color = containerColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(width = 1.dp, color = borderColor),
         tonalElevation = 0.dp,
         modifier = modifier
@@ -585,7 +585,7 @@ fun StudioCard(
             .then(
                 if (onClick != null) {
                     Modifier
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable(onClick = onClick)
                 } else {
                     Modifier
@@ -610,7 +610,7 @@ fun SegmentedPillRow(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 6.dp)

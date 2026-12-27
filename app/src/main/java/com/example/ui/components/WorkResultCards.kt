@@ -160,10 +160,10 @@ fun SlimBuildProgressStrip(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onOpenSummary)
             .testTag("slim_build_progress_strip")
     ) {
@@ -262,11 +262,11 @@ fun CollapsedWorkCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onOpenSummary)
             .testTag("collapsed_work_card")
     ) {
@@ -323,7 +323,7 @@ fun PreviewArtifactCard(
             1.dp,
             if (isUnfinished) MaterialTheme.colorScheme.error.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant
         ),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("preview_artifact_card")
@@ -590,7 +590,7 @@ fun NextStepChipsRow(
                 onClick = { onSelectChip(chip) },
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("next_step_chip_$idx")
@@ -622,7 +622,7 @@ fun FailureActionCard(
     Surface(
         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("failure_action_card")
@@ -692,7 +692,7 @@ fun SingleApprovalCard(
     Surface(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("single_approval_card")
@@ -745,7 +745,7 @@ fun PinnedPlanCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("pinned_plan_card")
@@ -758,7 +758,7 @@ fun PinnedPlanCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -825,7 +825,7 @@ fun PinnedPlanCard(
                             label = { Text("What should change in this plan?") },
                             modifier = Modifier.fillMaxWidth(),
                             maxLines = 3,
-                            shape = RoundedCornerShape(4.dp)
+                            shape = RoundedCornerShape(12.dp)
                         )
                     }
                     Row(
@@ -891,7 +891,7 @@ fun EmptyReplyCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("empty_reply_card")
@@ -1071,7 +1071,7 @@ fun TurnCheckpointActionBar(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, borderColor),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("turn_checkpoint_action_bar")
@@ -1116,7 +1116,7 @@ fun TurnCheckpointActionBar(
                 if (canUndo) {
                     OutlinedButton(
                         onClick = onRollbackTurn,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -1134,7 +1134,7 @@ fun TurnCheckpointActionBar(
                 if (showPolish) {
                     OutlinedButton(
                         onClick = onPolish,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -1152,7 +1152,7 @@ fun TurnCheckpointActionBar(
                 if (showRebuild) {
                     Button(
                         onClick = onRebuildClean,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (checkpoint.verifyStatus == com.example.engine.CheckpointVerifyStatus.FAILED) {
                                 MaterialTheme.colorScheme.error

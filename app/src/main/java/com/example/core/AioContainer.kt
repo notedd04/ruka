@@ -19,6 +19,7 @@ import com.example.data.local.AioDatabase
 import com.example.data.local.SeedDataInitializer
 import com.example.data.local.UserPreferencesStore
 import com.example.data.remote.FirestoreSyncRepository
+import com.example.engine.AiWorkerCoordinator
 import com.example.engine.AudioMediaHelper
 import com.example.engine.UniversalVoiceEngine
 import com.example.engine.WorkflowExecutionEngine
@@ -61,6 +62,7 @@ class AioContainer(context: Context) {
     val audioMediaHelper: AudioMediaHelper = AudioMediaHelper(appContext)
     val universalVoiceEngine: UniversalVoiceEngine = UniversalVoiceEngine(appContext)
     val voiceSessionCoordinator: VoiceCallSessionCoordinator = VoiceCallSessionCoordinator(appContext)
+    val aiWorkerCoordinator: AiWorkerCoordinator = AiWorkerCoordinator(appContext)
 
     val httpClient: okhttp3.OkHttpClient = okhttp3.OkHttpClient.Builder()
         .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
@@ -285,15 +287,17 @@ class AioContainer(context: Context) {
                     }
                 }
             }
-            runCatching {
-                if (database.offloadedTaskDao().listActive().isNotEmpty()) {
-                    offloadTaskCoordinator.startForegroundWatcherIfNeeded()
+            if (!ProcessIdentity.isWorkerProcess(appContext)) {
+                runCatching {
+                    if (database.offloadedTaskDao().listActive().isNotEmpty()) {
+                        offloadTaskCoordinator.startForegroundWatcherIfNeeded()
+                    }
                 }
-            }
-            runCatching {
-                networkMonitor.status.collect { net ->
-                    if (net.isOnline) {
-                        runCatching { cloudRuntimeSyncRepository.flushAllPendingOutbox() }
+                runCatching {
+                    networkMonitor.status.collect { net ->
+                        if (net.isOnline) {
+                            runCatching { cloudRuntimeSyncRepository.flushAllPendingOutbox() }
+                        }
                     }
                 }
             }

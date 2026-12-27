@@ -771,7 +771,7 @@ fun GeminiConnectionSubScreen(
                                 if (accounts.isNotEmpty()) {
                                     Button(
                                         onClick = { launchWebSignIn(null) },
-                                        shape = RoundedCornerShape(4.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 48.dp)
@@ -1404,7 +1404,7 @@ fun ComputeBridgeSubScreen(
                         )
                         Button(
                             onClick = { onPing(draft) },
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 48.dp)

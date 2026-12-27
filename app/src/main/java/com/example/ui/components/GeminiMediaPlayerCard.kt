@@ -89,7 +89,7 @@ fun GeminiMediaPlayerCard(
             modifier = modifier
                 .fillMaxWidth()
                 .testTag("gemini_media_image_card"),
-            shape = RoundedCornerShape(4.dp),
+            shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
@@ -145,7 +145,7 @@ fun GeminiMediaPlayerCard(
                             Spacer(Modifier.height(4.dp))
                             TextButton(
                                 onClick = { retryNonce++ },
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
                                     .testTag("gemini_media_image_retry_btn")
@@ -190,7 +190,7 @@ fun GeminiMediaPlayerCard(
                                 }
                             }
                         },
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("gemini_media_image_save_btn")
@@ -305,7 +305,7 @@ fun GeminiMediaPlayerCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("gemini_media_audio_card"),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, if (audioFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -319,7 +319,7 @@ fun GeminiMediaPlayerCard(
             Box(
                 modifier = Modifier
                     .size(52.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
             ) {
@@ -380,7 +380,7 @@ fun GeminiMediaPlayerCard(
                 },
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(if (audioFailed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer)
                     .testTag("gemini_media_audio_play_retry_btn")
             ) {

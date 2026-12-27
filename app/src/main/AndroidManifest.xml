@@ -143,6 +143,13 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <service
+            android:name=".engine.AiWorkerProcessService"
+            android:enabled="true"
+            android:exported="false"
+            android:process=":workstation_engine"
+            android:foregroundServiceType="dataSync" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

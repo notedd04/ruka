@@ -111,7 +111,7 @@ fun OffloadedTaskCard(
         color = surfaceColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, borderColor),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("offloaded_task_card_${task.taskId}")
@@ -127,7 +127,7 @@ fun OffloadedTaskCard(
             ) {
                 Surface(
                     color = phaseColor.copy(alpha = if (tokens.isDark) 0.16f else 0.12f),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.size(34.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -226,11 +226,11 @@ fun OffloadedTaskCard(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable { showSummarySheet = true }
                     .testTag("offload_summary_toggle_${task.taskId}")
             ) {
@@ -314,7 +314,7 @@ fun OffloadedTaskCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -394,7 +394,7 @@ fun OffloadedTaskCard(
                     if (hasLocalArtifact) {
                         Button(
                             onClick = { onOpenCreation(task) },
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -408,7 +408,7 @@ fun OffloadedTaskCard(
                     if (targetUrl.isNotBlank()) {
                         OutlinedButton(
                             onClick = { onOpenRepoOrRun(targetUrl) },
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .then(if (hasLocalArtifact) Modifier.weight(1f) else Modifier.fillMaxWidth())
                                 .heightIn(min = 48.dp)
@@ -431,7 +431,7 @@ fun OffloadedTaskCard(
     previewScreenshotPath?.let { path ->
         Dialog(onDismissRequest = { previewScreenshotPath = null }) {
             Surface(
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
@@ -452,12 +452,12 @@ fun OffloadedTaskCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 420.dp)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(12.dp))
                         )
                     }
                     OutlinedButton(
                         onClick = { previewScreenshotPath = null },
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -557,11 +557,11 @@ private fun OffloadScreenshotThumbnail(
     }
     val img = bmp
     Surface(
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .size(width = 112.dp, height = 74.dp)
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
     ) {
         if (img != null) {

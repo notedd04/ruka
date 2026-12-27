@@ -105,7 +105,7 @@ fun ProviderSetupSheet(
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
     ) {
         SyncSheetSystemBars(isDark = tokens.isDark)
         Column(
@@ -129,7 +129,7 @@ fun ProviderSetupSheet(
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.size(42.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -226,7 +226,7 @@ fun ProviderSetupSheet(
                                     ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                                     runCatching { context.startActivity(intent) }
                                 },
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("provider_gemini_get_free_key_btn")
@@ -259,7 +259,7 @@ fun ProviderSetupSheet(
                                     )
                                 },
                                 enabled = !isSigningIn,
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("provider_google_signin_btn")
@@ -324,7 +324,7 @@ fun ProviderSetupSheet(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         contentColor = MaterialTheme.colorScheme.onSurface,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -376,7 +376,7 @@ fun ProviderSetupSheet(
                                 )
                             }
                         },
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("provider_setup_key_input")
@@ -391,7 +391,7 @@ fun ProviderSetupSheet(
                                 }
                             },
                             enabled = inputKey.isNotBlank(),
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -402,7 +402,7 @@ fun ProviderSetupSheet(
                         if (keyStatus?.isConfigured == true) {
                             OutlinedButton(
                                 onClick = { onClearApiKey(secretKey) },
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("provider_setup_clear_btn")

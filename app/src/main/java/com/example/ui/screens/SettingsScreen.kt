@@ -79,6 +79,7 @@ import com.example.ui.components.CalmSettingsRow
 import com.example.ui.components.CalmStatusBadge
 import com.example.ui.components.ModelPickerBottomSheet
 import com.example.ui.components.ProjectMemorySheet
+import com.example.ui.theme.EditorialSerifFamily
 import com.example.ui.theme.IconCostume
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.ThemePreference
@@ -243,7 +244,8 @@ fun SettingsScreen(
                 ) {
                     Text(
                         text = "Settings",
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                        fontFamily = EditorialSerifFamily,
+                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Normal),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     if (!isOnline) {
@@ -500,10 +502,10 @@ fun SettingsScreen(
                                 width = 1.dp,
                                 color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                             ),
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable { onSelectWorkspace(ws.id) }
                         ) {
                             Row(

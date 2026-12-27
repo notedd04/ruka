@@ -80,7 +80,7 @@ fun WorkSummarySheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         containerColor = MaterialTheme.colorScheme.surface,
         modifier = Modifier.testTag("work_summary_sheet")
     ) {
@@ -174,7 +174,7 @@ fun WorkSummarySheet(
                             items(files) { file ->
                                 Surface(
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                 ) {
@@ -225,7 +225,7 @@ fun WorkSummarySheet(
                         item {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             ) {
@@ -264,7 +264,7 @@ private fun SummaryRowCard(
     val isDone = status.equals("COMPLETED", true) || status.equals("OK", true)
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         color = if (isFailed) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
         else MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(

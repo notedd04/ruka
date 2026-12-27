@@ -104,7 +104,7 @@ fun AioStatusBadge(
     Surface(
         color = bg,
         border = BorderStroke(1.dp, fg.copy(alpha = 0.34f)),
-        shape = RoundedCornerShape(2.dp),
+        shape = RoundedCornerShape(999.dp),
         modifier = modifier
     ) {
         Text(
@@ -148,7 +148,7 @@ fun AioSettingsGroup(
         Surface(
             color = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            shape = RoundedCornerShape(4.dp),
+            shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
@@ -352,7 +352,7 @@ fun AioPrimaryButton(
     Button(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(8.dp),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         modifier = modifier.heightIn(min = 48.dp)
     ) {
@@ -380,7 +380,7 @@ fun AioSecondaryButton(
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         modifier = modifier.heightIn(min = 48.dp)
@@ -410,7 +410,7 @@ fun AioEmptyState(
     Surface(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -423,7 +423,7 @@ fun AioEmptyState(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.size(48.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -520,7 +520,7 @@ fun AioSegmentedRow(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(8.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier.fillMaxWidth()
     ) {
@@ -535,11 +535,11 @@ fun AioSegmentedRow(
                 Surface(
                     color = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
                     border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null,
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(6.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .clickable { onSelect(idx) }
                         .testTag("${testTagPrefix}_$idx")
                 ) {
@@ -718,7 +718,7 @@ fun AioCapabilityChip(
     val scheme = MaterialTheme.colorScheme
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(8.dp),
         color = if (active) scheme.primaryContainer.copy(alpha = 0.55f) else scheme.surfaceContainerLow,
         border = BorderStroke(1.dp, if (active) scheme.primary.copy(alpha = 0.28f) else scheme.outlineVariant)
     ) {

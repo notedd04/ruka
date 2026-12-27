@@ -38,6 +38,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -159,6 +160,7 @@ import com.example.ui.components.ThumbnailLifecycleState
 import com.example.ui.components.ThumbnailRenderer
 import com.example.ui.components.extractPaletteFromHtml
 import com.example.ui.components.subtleCardShine
+import com.example.ui.theme.EditorialSerifFamily
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
@@ -737,7 +739,7 @@ fun CreationsScreen(
             Box {
                 FloatingActionButton(
                     onClick = { fabMenuExpanded = true },
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     elevation = FloatingActionButtonDefaults.elevation(
@@ -806,22 +808,19 @@ fun CreationsScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Projects",
-                    fontFamily = SpaceGroteskFamily,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    fontFamily = EditorialSerifFamily,
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Normal),
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                val countLabel = if (allItems.isEmpty()) {
-                    "Projects, games, apps, sites & media in one place"
-                } else {
-                    "${allItems.size} saved ${if (allItems.size == 1) "project" else "projects"}"
+                if (allItems.isNotEmpty()) {
+                    Text(
+                        text = "${allItems.size} saved",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Text(
-                    text = countLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val hasExpired = pendingRetentionCleanup != null && !pendingRetentionCleanup.isEmpty
@@ -842,8 +841,8 @@ fun CreationsScreen(
                         if (hasExpired) {
                             Box(
                                 modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(RoundedCornerShape(1.dp))
+                                    .size(7.dp)
+                                    .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.error)
                             )
                         }
@@ -911,7 +910,7 @@ fun CreationsScreen(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 6.dp)
@@ -942,11 +941,11 @@ fun CreationsScreen(
                 val chipText = if (count > 0) "${bucket.label} ($count)" else bucket.label
                 Surface(
                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = if (selected) null else BorderStroke(hairlineThickness, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(4.dp),
+                    border = if (selected) null else BorderStroke(hairlineThickness, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                    shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(999.dp))
                         .clickable { selectedFilter = bucket }
                         .testTag("creations_filter_${bucket.name.lowercase()}")
                 ) {
@@ -965,7 +964,7 @@ fun CreationsScreen(
 
         HorizontalDivider(
             thickness = hairlineThickness,
-            color = MaterialTheme.colorScheme.outlineVariant
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
         )
 
         Box(
@@ -998,7 +997,7 @@ fun CreationsScreen(
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
                             border = BorderStroke(hairlineThickness, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -1043,7 +1042,7 @@ fun CreationsScreen(
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             border = BorderStroke(hairlineThickness, MaterialTheme.colorScheme.outlineVariant),
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -1428,7 +1427,7 @@ fun CreationsScreen(
     lightboxAsset?.let { asset ->
         Dialog(onDismissRequest = { lightboxAsset = null }) {
             Surface(
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
@@ -1448,7 +1447,7 @@ fun CreationsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(12.dp))
                         )
                     }
                     Text(
@@ -1488,7 +1487,7 @@ fun CreationsScreen(
         val posMs = if (isThisActive) audioPlaybackState.positionMs.coerceIn(0, durationMs) else 0
         Dialog(onDismissRequest = { audioPlayerAsset = null }) {
             Surface(
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
@@ -1497,7 +1496,7 @@ fun CreationsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .subtleCardShine(seedKey = asset.id)
                     ) {
                         ThumbnailRenderer(
@@ -1561,7 +1560,7 @@ fun CreationsScreen(
     videoPlayerAsset?.let { asset ->
         Dialog(onDismissRequest = { videoPlayerAsset = null }) {
             Surface(
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
@@ -1581,14 +1580,14 @@ fun CreationsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(12.dp))
                         )
                     } else {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(4.dp)),
+                                .clip(RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center
                         ) {
                             ThumbnailRenderer(
@@ -1693,7 +1692,7 @@ fun CreationsScreen(
                     } else {
                         versions.forEach { cp ->
                             Surface(
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                                 modifier = Modifier.fillMaxWidth()
@@ -1765,7 +1764,7 @@ fun CreationsScreen(
                     pending.expiredCreations.forEach { file ->
                         val title = file.path.substringAfterLast('/').substringBeforeLast('.').replace('_', ' ').ifBlank { "Creation" }
                         Surface(
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                             modifier = Modifier.fillMaxWidth()
@@ -1803,7 +1802,7 @@ fun CreationsScreen(
                     pending.expiredMedia.forEach { asset ->
                         val title = asset.title.ifBlank { asset.mediaType }
                         Surface(
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                             modifier = Modifier.fillMaxWidth()
@@ -1955,7 +1954,7 @@ fun CreationsScreen(
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Surface(
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
@@ -2004,7 +2003,7 @@ fun CreationsScreen(
                             fontSize = 12.sp,
                             lineHeight = 17.sp
                         ),
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -2028,7 +2027,7 @@ fun CreationsScreen(
                                     "Improve \"$title\" — upgrade visuals, controls, audio, and fix any issues while preserving existing features."
                                 )
                             },
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -2044,7 +2043,7 @@ fun CreationsScreen(
                                 Toast.makeText(context, "Saved changes", Toast.LENGTH_SHORT).show()
                                 sourceEditorState = null
                             },
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -2132,7 +2131,7 @@ private fun InteractiveCreationCard(
         if (loaded != null) thumb = loaded
     }
 
-    val cardShape = RoundedCornerShape(4.dp)
+    val cardShape = RoundedCornerShape(12.dp)
     val hairlineThickness = with(LocalDensity.current) { 1f.toDp() }
     Surface(
         shape = cardShape,
@@ -2187,9 +2186,9 @@ private fun InteractiveCreationCard(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .size(56.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xCC0C111B))
-                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.PlayArrow,
@@ -2213,7 +2212,7 @@ private fun InteractiveCreationCard(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(32.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(Color(0x990C111B))
                     ) {
                         Icon(
@@ -2236,7 +2235,7 @@ private fun InteractiveCreationCard(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(32.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(Color(0x990C111B))
                     ) {
                         Icon(
@@ -2341,7 +2340,7 @@ private fun InteractiveCreationCard(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(32.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(Color(0x990C111B))
                     ) {
                         Icon(
@@ -2363,7 +2362,7 @@ private fun InteractiveCreationCard(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(32.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(if (item.starred) Color(0xCC181205) else Color(0x990C111B))
                     ) {
                         Icon(
@@ -2563,7 +2562,7 @@ private fun MediaCreationCard(
         extractPaletteFromHtml("", if (isImage) CreationCategory.MOTION_GRAPHIC else CreationCategory.MUSIC_PLAYER)
     }
 
-    val cardShape = RoundedCornerShape(4.dp)
+    val cardShape = RoundedCornerShape(12.dp)
     val hairlineThickness = with(LocalDensity.current) { 1f.toDp() }
     Surface(
         shape = cardShape,
@@ -2623,7 +2622,7 @@ private fun MediaCreationCard(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(32.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(Color(0x7A070B14))
                     ) {
                         Icon(
@@ -2645,7 +2644,7 @@ private fun MediaCreationCard(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(32.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(if (item.starred) Color(0xCC181205) else Color(0x7A070B14))
                     ) {
                         Icon(
@@ -2738,12 +2737,12 @@ private fun CodeFileCreationRow(
     val hairlineThickness = with(LocalDensity.current) { 1f.toDp() }
 
     Surface(
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(hairlineThickness, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onOpen)
     ) {
         Row(
@@ -2755,7 +2754,7 @@ private fun CodeFileCreationRow(
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.size(38.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -2853,7 +2852,7 @@ private fun CreationsEmptyState(
     hairlineThickness: Dp
 ) {
     Surface(
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(hairlineThickness, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
@@ -2895,7 +2894,7 @@ private fun CreationsEmptyState(
                 Spacer(Modifier.height(4.dp))
                 OutlinedButton(
                     onClick = onResetFilter,
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {

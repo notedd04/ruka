@@ -3,35 +3,35 @@ package com.example.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // =============================================================================
-// 0. Canonical Tactical Obsidian + Tungsten Stone Tokens (AIO Default)
+// 0. Canonical Warm Editorial Parchment + Terracotta Tokens (Claude-Inspired Default)
 // =============================================================================
-val StoneLightCanvas = Color(0xFFF4F6F9)
+val StoneLightCanvas = Color(0xFFFAF9F5)
 val StoneLightSurface = Color(0xFFFFFFFF)
-val StoneLightSurfaceLow = Color(0xFFEBF0F5)
-val StoneLightSurfaceHigh = Color(0xFFE2E7EE)
-val StoneLightHairline = Color(0xFFD5DCE6)
-val StoneLightOutline = Color(0xFFBAC4D4)
-val StoneLightInk = Color(0xFF0F172A)
-val StoneLightMuted = Color(0xFF475569)
-val StoneLightAccent = Color(0xFF0284C7)
-val StoneLightAccentSoft = Color(0xFFE0F2FE)
-val StoneLightDanger = Color(0xFFDC2626)
-val StoneLightSuccess = Color(0xFF059669)
-val StoneLightWarning = Color(0xFFD97706)
+val StoneLightSurfaceLow = Color(0xFFF3F1EC)
+val StoneLightSurfaceHigh = Color(0xFFEAE7DF)
+val StoneLightHairline = Color(0xFFE2DED6)
+val StoneLightOutline = Color(0xFFCBC6BA)
+val StoneLightInk = Color(0xFF141413)
+val StoneLightMuted = Color(0xFF65635B)
+val StoneLightAccent = Color(0xFFB85838)
+val StoneLightAccentSoft = Color(0xFFF4E9E3)
+val StoneLightDanger = Color(0xFFB23F36)
+val StoneLightSuccess = Color(0xFF3A7550)
+val StoneLightWarning = Color(0xFF9A6B25)
 
-val StoneDarkCanvas = Color(0xFF0B0D10)
-val StoneDarkSurface = Color(0xFF161B22)
-val StoneDarkSurfaceLow = Color(0xFF12161C)
-val StoneDarkSurfaceHigh = Color(0xFF1D242E)
-val StoneDarkHairline = Color(0xFF262F3D)
-val StoneDarkOutline = Color(0xFF384457)
-val StoneDarkInk = Color(0xFFF1F5F9)
-val StoneDarkMuted = Color(0xFF94A3B8)
-val StoneDarkAccent = Color(0xFF38BDF8)
-val StoneDarkAccentSoft = Color(0xFF0F293A)
-val StoneDarkDanger = Color(0xFFF85149)
-val StoneDarkSuccess = Color(0xFF34D399)
-val StoneDarkWarning = Color(0xFFFBBF24)
+val StoneDarkCanvas = Color(0xFF1A1A18)
+val StoneDarkSurface = Color(0xFF242320)
+val StoneDarkSurfaceLow = Color(0xFF201F1D)
+val StoneDarkSurfaceHigh = Color(0xFF2E2D29)
+val StoneDarkHairline = Color(0xFF35332E)
+val StoneDarkOutline = Color(0xFF4A4740)
+val StoneDarkInk = Color(0xFFF2EFE9)
+val StoneDarkMuted = Color(0xFFA09C92)
+val StoneDarkAccent = Color(0xFFD97757)
+val StoneDarkAccentSoft = Color(0xFF33231C)
+val StoneDarkDanger = Color(0xFFCC665C)
+val StoneDarkSuccess = Color(0xFF73A580)
+val StoneDarkWarning = Color(0xFFCCA055)
 
 val EditorialGreenLight = StoneLightSuccess
 val EditorialGreenDark = StoneDarkSuccess
@@ -39,7 +39,7 @@ val EditorialAmberLight = StoneLightWarning
 val EditorialAmberDark = StoneDarkWarning
 
 // =============================================================================
-// Canonical Flat Obsidian / Charcoal Surface Tokens (Legacy Theme Profiles)
+// Canonical Warm Charcoal / Parchment Surface Tokens (All Theme Profiles)
 // =============================================================================
 val SlateDarkCanvas = StoneDarkCanvas
 val SlateDarkSurface = StoneDarkSurface

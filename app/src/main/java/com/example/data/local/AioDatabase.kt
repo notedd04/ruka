@@ -851,6 +851,7 @@ abstract class AioDatabase : RoomDatabase() {
                     val appContext = context.applicationContext
                     backupBeforeUpgrade(appContext)
                     Room.databaseBuilder(appContext, AioDatabase::class.java, DB_NAME)
+                        .enableMultiInstanceInvalidation()
                         .addMigrations(*MIGRATIONS)
                         .fallbackToDestructiveMigrationFrom(dropAllTables = true, 1)
                         .build()

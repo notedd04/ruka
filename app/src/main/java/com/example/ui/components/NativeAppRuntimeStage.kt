@@ -61,7 +61,7 @@ fun NativeAppRuntimeStage(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("native_runtime_stage"),
-            shape = RoundedCornerShape(4.dp),
+            shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
@@ -157,7 +157,7 @@ fun NativeAppRuntimeStage(
                         }
                         else -> Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {

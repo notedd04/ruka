@@ -71,7 +71,7 @@ class StudioFixesAndFallbacksTest {
             avatarSecondaryArgb = 0xFFA855F7L
         )
         assertTrue(darkTokens.isDark)
-        assertEquals(Color(0xFF0B0D10), darkScheme.background)
+        assertEquals(Color(0xFF1A1A18), darkScheme.background)
         assertTrue(WallpaperThemeExtractor.wcagContrastRatio(darkScheme.onPrimary, darkScheme.primary) >= 4.5f)
         assertTrue(WallpaperThemeExtractor.wcagContrastRatio(darkScheme.onBackground, darkScheme.background) >= 7.0f)
     }

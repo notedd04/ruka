@@ -255,7 +255,7 @@ fun HistoryAndCompareSheet(
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
     ) {
         com.example.ui.components.SyncSheetSystemBars(isDark = com.example.ui.theme.LocalAioVisualTokens.current.isDark)
         Column(
@@ -279,7 +279,7 @@ fun HistoryAndCompareSheet(
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.size(34.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -328,7 +328,7 @@ fun HistoryAndCompareSheet(
                             onNewConversation()
                             onDismiss()
                         },
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -420,10 +420,10 @@ fun HistoryAndCompareSheet(
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .clickable(enabled = !isImporting) {
                                             importingRemoteId = remote.conversationId
                                             scope.launch {
@@ -505,7 +505,7 @@ fun HistoryAndCompareSheet(
                         }
                     } else null,
                     singleLine = true,
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
@@ -546,10 +546,10 @@ fun HistoryAndCompareSheet(
                                 if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
                                 else MaterialTheme.colorScheme.outlineVariant
                             ),
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .combinedClickable(
                                     onClick = {
                                         onSelectConversation(conv)
@@ -721,7 +721,7 @@ fun HistoryAndCompareSheet(
                             onValueChange = { comparePrompt = it },
                             label = { Text("Comparison Prompt") },
                             minLines = 2,
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("compare_prompt_input")
@@ -730,7 +730,7 @@ fun HistoryAndCompareSheet(
                         Button(
                             onClick = { onRunCompare(comparePrompt, compareModels) },
                             enabled = comparePrompt.isNotBlank() && compareModels.isNotEmpty() && !isGenerating,
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.testTag("run_multi_compare_btn")
                         ) {
                             Text(if (isGenerating) "Running concurrently..." else "Run Across ${compareModels.size} Models")
@@ -841,7 +841,7 @@ fun ContextInspectorSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
     ) {
         com.example.ui.components.SyncSheetSystemBars(isDark = com.example.ui.theme.LocalAioVisualTokens.current.isDark)
         Column(
@@ -914,14 +914,14 @@ fun ContextInspectorSheet(
                 label = { Text("Thread-Specific Instructions") },
                 placeholder = { Text("e.g., Answer concisely, verify assumptions, show steps...") },
                 minLines = 3,
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("thread_custom_instructions_input")
             )
             Button(
                 onClick = onDismiss,
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.align(Alignment.End)
             ) {
                 Text("Done")
@@ -1146,7 +1146,7 @@ fun UniversalVoiceCallOverlay(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onMinimize()
                         },
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = topControlBg,
                         border = BorderStroke(1.dp, topControlBorder),
                         modifier = Modifier
@@ -1215,7 +1215,7 @@ fun UniversalVoiceCallOverlay(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showTranscript = !showTranscript
                             },
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = if (showTranscript) colorScheme.primaryContainer else topControlBg,
                             border = BorderStroke(
                                 1.dp,
@@ -1240,7 +1240,7 @@ fun UniversalVoiceCallOverlay(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 visualStyle = if (visualStyle == 0) 1 else 0
                             },
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = topControlBg,
                             border = BorderStroke(1.dp, topControlBorder),
                             modifier = Modifier
@@ -1353,7 +1353,7 @@ fun UniversalVoiceCallOverlay(
                             Surface(
                                 color = mutedBadgeBg.copy(alpha = 0.94f),
                                 border = BorderStroke(1.dp, colorScheme.error.copy(alpha = 0.45f)),
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.size(52.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -1457,7 +1457,7 @@ fun UniversalVoiceCallOverlay(
                         Surface(
                             color = colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
                             border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.65f)),
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 440.dp)
@@ -1569,7 +1569,7 @@ fun UniversalVoiceCallOverlay(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onEndCall()
                                     },
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .height(52.dp)
                                         .testTag("vc_idle_end_btn")
@@ -1583,7 +1583,7 @@ fun UniversalVoiceCallOverlay(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onStartOrRetry()
                                     },
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .widthIn(min = 148.dp, max = 220.dp)
                                         .height(52.dp)
@@ -1626,10 +1626,10 @@ fun UniversalVoiceCallOverlay(
                                         1.2.dp,
                                         if (state.isMuted) colorScheme.error.copy(alpha = 0.65f) else topControlBorder
                                     ),
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .size(if (isCompact) 58.dp else 64.dp)
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onToggleMute()
@@ -1660,10 +1660,10 @@ fun UniversalVoiceCallOverlay(
                                     Surface(
                                         color = colorScheme.primaryContainer,
                                         border = BorderStroke(1.2.dp, activeControlBorder),
-                                        shape = RoundedCornerShape(4.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .size(if (isCompact) 58.dp else 64.dp)
-                                            .clip(RoundedCornerShape(4.dp))
+                                            .clip(RoundedCornerShape(12.dp))
                                             .clickable {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 when {
@@ -1702,10 +1702,10 @@ fun UniversalVoiceCallOverlay(
                                         1.2.dp,
                                         if (nonSpeakerRoute) activeControlBorder else topControlBorder
                                     ),
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .size(if (isCompact) 58.dp else 64.dp)
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             onCycleAudioRoute()
@@ -1739,10 +1739,10 @@ fun UniversalVoiceCallOverlay(
                                 Surface(
                                     color = colorScheme.errorContainer,
                                     border = BorderStroke(1.2.dp, colorScheme.error.copy(alpha = 0.65f)),
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .size(if (isCompact) 58.dp else 64.dp)
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onEndCall()
@@ -1796,7 +1796,7 @@ fun UniversalVoiceCallOverlay(
                             ) {
                                 Surface(
                                     color = colorScheme.primaryContainer,
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
@@ -1846,7 +1846,7 @@ fun UniversalVoiceCallOverlay(
                             Surface(
                                 color = colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.65f)),
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -1903,7 +1903,7 @@ fun UniversalVoiceCallOverlay(
                             Surface(
                                 color = colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.65f)),
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -2057,7 +2057,7 @@ fun UniversalVoiceCallOverlay(
                             if (!state.lastTtsNotice.isNullOrBlank()) {
                                 Surface(
                                     color = colorScheme.tertiaryContainer.copy(alpha = 0.5f),
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
@@ -2080,7 +2080,7 @@ fun UniversalVoiceCallOverlay(
                         ) {
                             OutlinedButton(
                                 onClick = onAuditionVoice,
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
@@ -2089,7 +2089,7 @@ fun UniversalVoiceCallOverlay(
                             }
                             Button(
                                 onClick = { showVoiceSettings = false },
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
@@ -2376,11 +2376,11 @@ fun MultiComparePickerDialog(
                     Surface(
                         color = if (selected) MaterialTheme.colorScheme.primaryContainer
                         else MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         border = if (selected) BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary) else null,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 chosenIds = if (selected) {
                                     chosenIds - key
@@ -2449,7 +2449,7 @@ fun PastedSourceViewerSheet(
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
     ) {
         Column(
             modifier = Modifier
@@ -2535,7 +2535,7 @@ fun PastedSourceViewerSheet(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("pasted_source_search_input")
@@ -2547,7 +2547,7 @@ fun PastedSourceViewerSheet(
                     placeholder = { Text(stringResource(R.string.pasted_source_jump_hint), maxLines = 1) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .width(92.dp)
                         .testTag("pasted_source_jump_input")
@@ -2558,7 +2558,7 @@ fun PastedSourceViewerSheet(
                         val target = (jumpLineInput.toIntOrNull() ?: 1).coerceIn(1, lines.size.coerceAtLeast(1)) - 1
                         scope.launch { listState.animateScrollToItem(target) }
                     },
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("pasted_source_jump_btn")
@@ -2570,7 +2570,7 @@ fun PastedSourceViewerSheet(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 240.dp, max = 460.dp)
@@ -2634,7 +2634,7 @@ fun AllAttachmentsSheet(
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
     ) {
         Column(
             modifier = Modifier
@@ -2674,10 +2674,10 @@ fun AllAttachmentsSheet(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable(enabled = !att.textSnippet.isNullOrBlank()) {
                                 onPreviewTextAttachment(att)
                             }
@@ -2697,12 +2697,12 @@ fun AllAttachmentsSheet(
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .size(48.dp)
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                 )
                             } else {
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.size(48.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {

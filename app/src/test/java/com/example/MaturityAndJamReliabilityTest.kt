@@ -371,4 +371,224 @@ class MaturityAndJamReliabilityTest {
         assertTrue(repairPrompt.contains("JS_SYNTAX"))
         assertTrue(repairPrompt.contains("collapsed"))
     }
+
+    @Test
+    fun `worker turn request and tool invocation codec round trip cleanly across disk`() {
+        val taskId = "turn_disk_${System.nanoTime()}"
+        val model = testModel(
+            id = "anthropic/claude-sonnet-4",
+            displayName = "Claude Sonnet 4",
+            contextLength = 200_000,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.CODING, ModelCapability.REASONING)
+        )
+        val request = com.example.engine.AiWorkerTurnRequest(
+            taskId = taskId,
+            conversationId = "conv_123",
+            projectId = "proj_abc",
+            workspaceId = "ws_aio_dev",
+            userTextSummary = "Build modular WebGL orbital arena",
+            model = model,
+            attachmentMessageId = "msg_att_1",
+            workspaceSystemPrompt = "System prompt",
+            knowledgeContextSummary = "Knowledge notes",
+            customInstructions = "Strict clean code",
+            includeWorkspaceKnowledge = true,
+            routingNote = "Preferred tier",
+            searchGroundingEnabled = true,
+            highThinkingEnabled = true,
+            allowAutoFallback = false,
+            steeringModeName = TurnSteeringMode.SURGICAL_POLISH.name,
+            rebuildFailureSummary = "Previous GLSL error",
+            pastedArtifacts = listOf(
+                com.example.ai.PastedArtifactDescriptor(
+                    artifactId = "art_1",
+                    label = "main.js",
+                    language = "javascript",
+                    lineCount = 140,
+                    previewExcerpt = "export function init() {}"
+                )
+            ),
+            isApprovedPlanOverride = true,
+            approvedStepOverridePrompt = "Step P1 only",
+            deferMessageSaveForSequencer = true
+        )
+
+        com.example.engine.AiWorkerTurnRequest.writeDisk(context, request)
+        val loaded = com.example.engine.AiWorkerTurnRequest.readDisk(context, taskId)
+        assertNotNull(loaded)
+        assertEquals(request.taskId, loaded!!.taskId)
+        assertEquals(request.conversationId, loaded.conversationId)
+        assertEquals(request.projectId, loaded.projectId)
+        assertEquals(request.model.id, loaded.model.id)
+        assertEquals(request.model.providerId, loaded.model.providerId)
+        assertEquals(1, loaded.pastedArtifacts.size)
+        assertEquals("art_1", loaded.pastedArtifacts.first().artifactId)
+        assertTrue(loaded.isApprovedPlanOverride)
+        assertTrue(loaded.deferMessageSaveForSequencer)
+
+        val invocations = listOf(
+            com.example.engine.AioToolInvocation(
+                id = "tool_1",
+                toolName = "write_files_batch",
+                category = com.example.engine.ToolCategory.WRITE_OR_EXTERNAL,
+                title = "Write 3 files",
+                subtitle = "src/main.js",
+                rawJson = """{"files":[]}""",
+                requiresNetwork = false,
+                status = com.example.engine.ToolConfirmationStatus.PENDING,
+                resultDetail = "Awaiting user approval"
+            )
+        )
+        val encodedTools = com.example.engine.AioToolInvocationJsonCodec.encodeList(invocations)
+        val decodedTools = com.example.engine.AioToolInvocationJsonCodec.decodeList(encodedTools)
+        assertEquals(1, decodedTools.size)
+        assertEquals("tool_1", decodedTools.first().id)
+        assertEquals(com.example.engine.ToolConfirmationStatus.PENDING, decodedTools.first().status)
+
+        com.example.engine.AiWorkerTurnRequest.deleteDisk(context, taskId)
+        assertNull(com.example.engine.AiWorkerTurnRequest.readDisk(context, taskId))
+    }
+
+    @Test
+    fun `worker journal snapshot preserves awaiting approval error metadata and prompt payloads`() {
+        val snap = com.example.engine.AiWorkerJournalSnapshot(
+            taskId = "task_snap_1",
+            conversationId = "conv_9",
+            projectId = "proj_9",
+            promptSummary = "Fix collision grid",
+            modelId = "gemini-2.5-pro",
+            status = com.example.engine.AiWorkerTaskStatus.AWAITING_APPROVAL,
+            streamedText = "Checking workspace...",
+            reasoningText = "Inspecting spatial hash",
+            toolStatus = "Awaiting approval: write_files_batch",
+            noticeMessage = "Compacted older context",
+            segmentsJson = """[{"type":"text"}]""",
+            todosJson = """[{"title":"Fix grid"}]""",
+            toolConfirmationsJson = """[{"id":"t1"}]""",
+            pendingApprovalMsgId = "msg_42",
+            pendingApprovalToolId = "t1",
+            errorCode = "429",
+            failedProviderId = "gemini",
+            failedModelId = "gemini-2.5-pro",
+            failedModelName = "Gemini 2.5 Pro",
+            retryAfterMs = 15_000L,
+            canSwitchWebAccount = true,
+            isEmptyResponse = false,
+            errorConsumed = false,
+            rateLimitPromptJson = """{"nextModelId":"gemini-2.5-flash"}""",
+            emptyReplyPromptJson = null
+        )
+
+        assertTrue(snap.isOngoing())
+        val restored = com.example.engine.AiWorkerJournalSnapshot.fromJson(snap.toJson())
+        assertNotNull(restored)
+        assertEquals(com.example.engine.AiWorkerTaskStatus.AWAITING_APPROVAL, restored!!.status)
+        assertEquals("msg_42", restored.pendingApprovalMsgId)
+        assertEquals("t1", restored.pendingApprovalToolId)
+        assertEquals("429", restored.errorCode)
+        assertEquals(15_000L, restored.retryAfterMs)
+        assertTrue(restored.canSwitchWebAccount)
+        assertFalse(restored.errorConsumed)
+        assertEquals("""{"nextModelId":"gemini-2.5-flash"}""", restored.rateLimitPromptJson)
+    }
+
+    @Test
+    fun `worker service handles start stream complete and cancel intents and coordinator recovers turns`() {
+        val controller = org.robolectric.Robolectric.buildService(com.example.engine.AiWorkerProcessService::class.java)
+        val service = controller.create().get()
+        val taskId = "task_svc_${System.nanoTime()}"
+
+        service.onStartCommand(
+            android.content.Intent(context, com.example.engine.AiWorkerProcessService::class.java).apply {
+                action = com.example.engine.AiWorkerProcessService.ACTION_START_TASK
+                putExtra(com.example.engine.AiWorkerProcessService.EXTRA_TASK_ID, taskId)
+                putExtra(com.example.engine.AiWorkerProcessService.EXTRA_CONVERSATION_ID, "conv_live")
+                putExtra(com.example.engine.AiWorkerProcessService.EXTRA_PROJECT_ID, "proj_live")
+                putExtra(com.example.engine.AiWorkerProcessService.EXTRA_PROMPT_SUMMARY, "Build shader")
+                putExtra(com.example.engine.AiWorkerProcessService.EXTRA_MODEL_ID, "model_x")
+            },
+            0,
+            1
+        )
+        val coordinator = com.example.engine.AiWorkerCoordinator(context)
+        val started = coordinator.findRecoverableTurn("conv_live")
+        assertNotNull(started)
+        assertEquals(com.example.engine.AiWorkerTaskStatus.INITIALIZING, started!!.status)
+        assertNull(coordinator.findRecoverableTurn("conv_other"))
+
+        service.onStartCommand(
+            android.content.Intent(context, com.example.engine.AiWorkerProcessService::class.java).apply {
+                action = com.example.engine.AiWorkerProcessService.ACTION_UPDATE_STREAM
+                putExtra(com.example.engine.AiWorkerProcessService.EXTRA_TASK_ID, taskId)
+                putExtra(com.example.engine.AiWorkerProcessService.EXTRA_STREAM_DELTA, "Hello ")
+                putExtra(com.example.engine.AiWorkerProcessService.EXTRA_TASK_STATUS, com.example.engine.AiWorkerTaskStatus.STREAMING.name)
+            },
+            0,
+            2
+        )
+        val streaming = coordinator.getActiveTask()
+        assertEquals("Hello ", streaming?.streamedText)
+        assertEquals(com.example.engine.AiWorkerTaskStatus.STREAMING, streaming?.status)
+
+        service.onStartCommand(
+            android.content.Intent(context, com.example.engine.AiWorkerProcessService::class.java).apply {
+                action = com.example.engine.AiWorkerProcessService.ACTION_COMPLETE_TASK
+                putExtra(com.example.engine.AiWorkerProcessService.EXTRA_TASK_ID, taskId)
+                putExtra(com.example.engine.AiWorkerProcessService.EXTRA_ERROR_MESSAGE, "Upstream rate limit")
+            },
+            0,
+            3
+        )
+        val failed = coordinator.getActiveTask()
+        assertEquals(com.example.engine.AiWorkerTaskStatus.FAILED, failed?.status)
+        assertEquals("Upstream rate limit", failed?.errorMessage)
+        assertFalse(failed?.errorConsumed ?: true)
+
+        coordinator.markErrorConsumed(taskId)
+        assertTrue(coordinator.getActiveTask()?.errorConsumed == true)
+
+        // Cancelled status check
+        service.onStartCommand(
+            android.content.Intent(context, com.example.engine.AiWorkerProcessService::class.java).apply {
+                action = com.example.engine.AiWorkerProcessService.ACTION_CANCEL_TASK
+                putExtra(com.example.engine.AiWorkerProcessService.EXTRA_TASK_ID, taskId)
+            },
+            0,
+            4
+        )
+        assertEquals(com.example.engine.AiWorkerTaskStatus.CANCELLED, coordinator.getActiveTask()?.status)
+
+        // Stale journal (>15 min old) is automatically evicted
+        com.example.engine.AiWorkerProcessService.writeJournalDisk(
+            context,
+            com.example.engine.AiWorkerJournalSnapshot(
+                taskId = "stale_task",
+                conversationId = "conv_live",
+                projectId = "proj_live",
+                promptSummary = "Old",
+                modelId = "m",
+                status = com.example.engine.AiWorkerTaskStatus.STREAMING,
+                updatedAtMillis = System.currentTimeMillis() - 16 * 60 * 1000L
+            )
+        )
+        assertNull(coordinator.findRecoverableTurn("conv_live"))
+        assertNull(coordinator.getActiveTask())
+        controller.destroy()
+    }
+
+    @Test
+    fun `provider catalog cache persists models and connected providers across processes`() {
+        val m = testModel("openrouter/qwen-coder", "Qwen Coder", 131_072)
+        com.example.ai.ProviderCatalogCache.save(
+            context = context,
+            catalog = listOf(m),
+            connectedProviders = setOf(ProviderId.OPENROUTER, ProviderId.ANTHROPIC)
+        )
+        val loaded = com.example.ai.ProviderCatalogCache.load(context)
+        assertEquals(1, loaded.catalog.size)
+        assertEquals("openrouter/qwen-coder", loaded.catalog.first().id)
+        assertTrue(loaded.connectedProviderIds.contains(ProviderId.OPENROUTER))
+        assertTrue(loaded.connectedProviderIds.contains(ProviderId.ANTHROPIC))
+        assertFalse(com.example.core.ProcessIdentity.isWorkerProcess(context))
+    }
 }

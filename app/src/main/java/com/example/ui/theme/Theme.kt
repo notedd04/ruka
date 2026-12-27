@@ -30,52 +30,52 @@ enum class ThemeProfile(
     val previewBackdrop: Color
 ) {
     STONE_INDIGO(
-        label = "Tactical Obsidian",
-        tagline = "Precision Edge Default",
-        description = "Deep obsidian surfaces, razor 1dp steel hairlines, and electric cyan-steel focus.",
-        previewPrimary = Color(0xFF38BDF8),
-        previewSecondary = Color(0xFF94A3B8),
-        previewBackdrop = Color(0xFF0B0D10)
+        label = "Terracotta",
+        tagline = "Default",
+        description = "Warm parchment and deep charcoal surfaces with restrained clay accents.",
+        previewPrimary = Color(0xFFD97757),
+        previewSecondary = Color(0xFFA09C92),
+        previewBackdrop = Color(0xFF1A1A18)
     ),
     COBALT_OBSIDIAN(
-        label = "Cobalt Ops",
-        tagline = "Enterprise Slate",
-        description = "Obsidian slabs accented with high-contrast cobalt and steel borders.",
-        previewPrimary = Color(0xFF38BDF8),
-        previewSecondary = Color(0xFF60A5FA),
-        previewBackdrop = Color(0xFF0B0D10)
+        label = "Slate",
+        tagline = "Editorial Blue",
+        description = "Warm neutral surfaces paired with quiet steel-blue accents.",
+        previewPrimary = Color(0xFF6B8FB5),
+        previewSecondary = Color(0xFFA09C92),
+        previewBackdrop = Color(0xFF1A1A18)
     ),
     CYBERPUNK_NEON(
-        label = "Signal Magenta",
-        tagline = "High-Contrast Alert",
-        description = "Deep carbon workspace with magenta primary signal and mint verification states.",
-        previewPrimary = Color(0xFFF43F9E),
-        previewSecondary = Color(0xFF10F5B5),
-        previewBackdrop = Color(0xFF07050D)
+        label = "Plum",
+        tagline = "Studio Accent",
+        description = "Muted graphite canvas with dusty rose and sage highlights.",
+        previewPrimary = Color(0xFFB86B86),
+        previewSecondary = Color(0xFF73A580),
+        previewBackdrop = Color(0xFF1A1A18)
     ),
     SUNSET_LUXE(
-        label = "Amber Graphite",
-        tagline = "Warm Telemetry",
-        description = "Dark graphite surfaces paired with industrial amber and muted rose highlights.",
-        previewPrimary = Color(0xFFF59E0B),
-        previewSecondary = Color(0xFFFB7185),
-        previewBackdrop = Color(0xFF120810)
+        label = "Ochre",
+        tagline = "Warm Archival",
+        description = "Paper-warm neutral workspace with muted amber and brick accents.",
+        previewPrimary = Color(0xFFC99A4E),
+        previewSecondary = Color(0xFFCC665C),
+        previewBackdrop = Color(0xFF1A1A18)
     ),
     MATRIX_AMBER(
-        label = "Phosphor Carbon",
-        tagline = "Terminal Console",
-        description = "Carbon-black terminal surfaces with phosphor amber focus and emerald status.",
-        previewPrimary = Color(0xFFFBBF24),
-        previewSecondary = Color(0xFF34D399),
-        previewBackdrop = Color(0xFF060806)
+        label = "Sage",
+        tagline = "Calm Botanical",
+        description = "Balanced neutral surfaces with muted forest sage and warm stone.",
+        previewPrimary = Color(0xFF73A580),
+        previewSecondary = Color(0xFFC99A4E),
+        previewBackdrop = Color(0xFF1A1A18)
     ),
     ARCTIC_AURORA(
-        label = "Glacier Slate",
-        tagline = "Clean Analytical",
-        description = "Cold slate architecture with glacier cyan focus and teal status indicators.",
-        previewPrimary = Color(0xFF38BDF8),
-        previewSecondary = Color(0xFF2DD4BF),
-        previewBackdrop = Color(0xFF061017)
+        label = "Graphite",
+        tagline = "Monochrome",
+        description = "Distraction-free monochrome contrast for long reading and code review.",
+        previewPrimary = Color(0xFFD6D2C9),
+        previewSecondary = Color(0xFF8C887F),
+        previewBackdrop = Color(0xFF1A1A18)
     )
 }
 
@@ -84,20 +84,20 @@ enum class IconCostume(
     val subtitle: String
 ) {
     NEUMORPHIC_GLASS(
-        label = "Tactical Frame",
-        subtitle = "Crisp 4dp obsidian bezel with 1dp steel hairline"
+        label = "Standard",
+        subtitle = "Soft rounded surface with a subtle hairline border"
     ),
     GLOWING_PRISM(
-        label = "Cyber Reticle",
-        subtitle = "Sharp accent hairline border with active telemetry highlight"
+        label = "Outlined",
+        subtitle = "Minimal border framing with muted accent state"
     ),
     LIQUID_CHROME(
-        label = "Edge Steel",
-        subtitle = "Brushed metallic rim contrast on flat obsidian tile"
+        label = "Tonal",
+        subtitle = "Gentle surface contrast without heavy outlines"
     ),
     STEALTH_MATTE(
-        label = "Stealth Matte",
-        subtitle = "Low-glare carbon housing with minimal border"
+        label = "Minimal",
+        subtitle = "Quiet flat container focused purely on legibility"
     )
 }
 

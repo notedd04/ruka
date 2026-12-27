@@ -105,7 +105,7 @@ fun GitHubReleaseCelebrationDialog(
             val tertiaryColor = MaterialTheme.colorScheme.tertiary
             val onPrimary = MaterialTheme.colorScheme.onPrimary
             Surface(
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 0.dp,
                 border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.35f)),
@@ -155,7 +155,7 @@ fun GitHubReleaseCelebrationDialog(
                         Box(
                             modifier = Modifier
                                 .size((74f * haloScale).dp)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     Brush.radialGradient(
                                         listOf(
@@ -167,7 +167,7 @@ fun GitHubReleaseCelebrationDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 color = Color(0xFF10B981),
                                 modifier = Modifier.size(52.dp)
                             ) {
@@ -216,7 +216,7 @@ fun GitHubReleaseCelebrationDialog(
 
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -235,7 +235,7 @@ fun GitHubReleaseCelebrationDialog(
                     ) {
                         OutlinedButton(
                             onClick = onDismiss,
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -246,7 +246,7 @@ fun GitHubReleaseCelebrationDialog(
                         if (hasUrl) {
                             Button(
                                 onClick = { onOpenUrl(url) },
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)

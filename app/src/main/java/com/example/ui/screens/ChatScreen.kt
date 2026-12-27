@@ -70,11 +70,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.automirrored.outlined.CompareArrows
 import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Check
@@ -207,6 +209,8 @@ import com.example.ui.components.WorkSummarySheet
 import com.example.ui.components.parseCitationsJson
 import com.example.ui.theme.EditorialGreenDark
 import com.example.ui.theme.EditorialGreenLight
+import com.example.ui.theme.EditorialSerifFamily
+import com.example.ui.theme.InterFamily
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
@@ -214,7 +218,6 @@ import com.example.viewmodel.HighDemandPauseState
 import com.example.viewmodel.PlanProposalUi
 import com.example.data.local.ProjectStorageBackend
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.Assignment
 import com.example.voice.VoiceCallUiState
 import com.example.gemini.protocol.UsageSnapshot
 import com.example.ui.components.EmptyReplyCard
@@ -251,7 +254,7 @@ private fun AioToolConfirmationCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f)),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("tool_confirmation_card_${invocation.id}")
@@ -321,7 +324,7 @@ private fun AioToolConfirmationCard(
                 ) {
                     OutlinedButton(
                         onClick = onSkip,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -334,7 +337,7 @@ private fun AioToolConfirmationCard(
                     Button(
                         onClick = onApprove,
                         enabled = !blockedOffline,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -686,11 +689,11 @@ fun ChatScreen(
                 .then(if (hasBottomNavBar) Modifier else Modifier.navigationBarsPadding())
                 .imePadding()
         ) {
-            // Minimal Header: History Menu · Centered Pill Model Selector · Overflow & Tools
+            // Minimal Claude-style Header: Menu · Borderless Model Selector · New Chat & Overflow
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -706,12 +709,12 @@ fun ChatScreen(
                     Icon(
                         imageVector = Icons.Outlined.Menu,
                         contentDescription = "Chat history",
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
                         modifier = Modifier.size(22.dp)
                     )
                 }
 
-                // Centered Sleek Floating Mode/Model Pill
+                // Centered borderless Model/Tier Selector
                 val pillProviderLabel = (currentModel?.providerId ?: selectedProviderId).displayName
                 val pillModelLabel = currentModel?.displayName ?: selectedModelId
                 val pillDisplayText = remember(developerMode, aioTier, pillProviderLabel, pillModelLabel) {
@@ -724,194 +727,71 @@ fun ChatScreen(
                 val curPct = webUsageSnapshot?.currentPercent
                 val curReset = webUsageSnapshot?.currentResetAt
                 val isWebMode = geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
-                androidx.compose.foundation.layout.BoxWithConstraints(
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .padding(horizontal = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    val headerAvailableWidth = maxWidth
-                    val showInlineUsageChip = (curPct != null || isWebMode) && headerAvailableWidth >= 196.dp
-                    val modelPillMaxWidth = if (showInlineUsageChip) (headerAvailableWidth - 78.dp).coerceAtLeast(104.dp) else headerAvailableWidth.coerceAtMost(220.dp)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Surface(
+                        color = Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .widthIn(max = 220.dp)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                if (developerMode) showModelPicker = true else showTierPicker = true
+                            }
+                            .testTag("chat_select_model_chip")
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            border = BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant
-                            ),
-                            shape = RoundedCornerShape(4.dp),
-                            modifier = Modifier
-                                .widthIn(min = 84.dp, max = modelPillMaxWidth)
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable {
-                                    if (developerMode) showModelPicker = true else showTierPicker = true
-                                }
-                                .testTag("chat_select_model_chip")
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                if (developerMode) {
-                                    ProviderEmblemIcon(
-                                        providerId = (currentModel?.providerId ?: selectedProviderId).id,
-                                        tint = if (tokens.isDark) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary,
-                                        accent = tokens.highlightRim,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                } else {
-                                    AioOrbitalEmblem(
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        accent = tokens.highlightRim,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = pillDisplayText,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
+                            if (developerMode) {
+                                ProviderEmblemIcon(
+                                    providerId = (currentModel?.providerId ?: selectedProviderId).id,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    accent = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(14.dp)
                                 )
-                                Spacer(Modifier.width(2.dp))
-                                Icon(
-                                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                                    contentDescription = stringResource(R.string.cd_pick_model),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            } else {
+                                AioOrbitalEmblem(
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    accent = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
-                        }
-
-                        if (showInlineUsageChip) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
-                                shape = RoundedCornerShape(4.dp),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .clickable { onSyncRemoteChats?.invoke() }
-                                    .testTag("chat_header_usage_chip")
-                            ) {
-                                val chipText = if (curPct != null) {
-                                    if (headerAvailableWidth >= 250.dp && !curReset.isNullOrBlank()) {
-                                        "$curPct% · $curReset"
-                                    } else {
-                                        "$curPct%"
-                                    }
-                                } else {
-                                    "Sync"
-                                }
-                                Text(
-                                    text = chipText,
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 11.sp,
-                                    color = if ((curPct ?: 0) >= 90) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = pillDisplayText,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = stringResource(R.string.cd_pick_model),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                     }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    horizontalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
-                    if (currentUser != null) {
-                        val avatarModel: Any? = remember(cachedAvatarPath, currentUser.photoUrl) {
-                            val localFile = cachedAvatarPath.takeIf { it.isNotBlank() }?.let(::File)
-                            if (localFile != null && localFile.exists()) localFile else currentUser.photoUrl
-                        }
-                        val initial = remember(cachedUserName, currentUser.displayName, currentUser.email) {
-                            (currentUser.displayName?.takeIf { it.isNotBlank() }
-                                ?: cachedUserName.takeIf { it.isNotBlank() }
-                                ?: currentUser.email?.takeIf { it.isNotBlank() }
-                                ?: "A").firstOrNull()?.uppercaseChar()?.toString() ?: "A"
-                        }
-                        IconButton(
-                            onClick = onOpenSignIn,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("chat_account_btn")
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (avatarModel != null) {
-                                        AsyncImage(
-                                            model = avatarModel,
-                                            contentDescription = stringResource(R.string.cd_google_avatar),
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .clip(CircleShape)
-                                        )
-                                    } else {
-                                        Text(
-                                            text = initial,
-                                            fontFamily = SpaceGroteskFamily,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            shape = RoundedCornerShape(4.dp),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable(onClick = onOpenSignIn)
-                                .testTag("chat_account_btn")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.Login,
-                                    contentDescription = stringResource(R.string.cd_google_sign_in),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.chat_signin_pill),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = if (tokens.isDark) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
                     IconButton(
                         onClick = onNewConversation,
                         modifier = Modifier
@@ -922,7 +802,7 @@ fun ChatScreen(
                             imageVector = Icons.Outlined.Edit,
                             contentDescription = "New chat",
                             tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     Box {
@@ -943,6 +823,66 @@ fun ChatScreen(
                             expanded = showOverflowMenu,
                             onDismissRequest = { showOverflowMenu = false }
                         ) {
+                            val accountLabel = if (currentUser != null) {
+                                currentUser.displayName?.takeIf { it.isNotBlank() }
+                                    ?: cachedUserName.takeIf { it.isNotBlank() }
+                                    ?: currentUser.email?.takeIf { it.isNotBlank() }
+                                    ?: "Account"
+                            } else {
+                                stringResource(R.string.chat_signin_pill)
+                            }
+                            DropdownMenuItem(
+                                text = { Text(accountLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                leadingIcon = {
+                                    if (currentUser != null) {
+                                        val avatarModel: Any? = remember(cachedAvatarPath, currentUser.photoUrl) {
+                                            val localFile = cachedAvatarPath.takeIf { it.isNotBlank() }?.let(::File)
+                                            if (localFile != null && localFile.exists()) localFile else currentUser.photoUrl
+                                        }
+                                        val initial = remember(cachedUserName, currentUser.displayName, currentUser.email) {
+                                            (currentUser.displayName?.takeIf { it.isNotBlank() }
+                                                ?: cachedUserName.takeIf { it.isNotBlank() }
+                                                ?: currentUser.email?.takeIf { it.isNotBlank() }
+                                                ?: "A").firstOrNull()?.uppercaseChar()?.toString() ?: "A"
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            modifier = Modifier.size(22.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (avatarModel != null) {
+                                                    AsyncImage(
+                                                        model = avatarModel,
+                                                        contentDescription = stringResource(R.string.cd_google_avatar),
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .clip(CircleShape)
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = initial,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Outlined.Login,
+                                            contentDescription = stringResource(R.string.cd_google_sign_in)
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenSignIn()
+                                },
+                                modifier = Modifier.testTag("chat_account_btn")
+                            )
                             if (developerMode) {
                                 DropdownMenuItem(
                                     text = { Text("Compare Models") },
@@ -955,9 +895,9 @@ fun ChatScreen(
                                     modifier = Modifier.testTag("chat_open_compare_btn")
                                 )
                             }
-                            if (onSyncRemoteChats != null && (geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION || webUsageSnapshot?.currentPercent != null)) {
-                                val syncLabel = webUsageSnapshot?.currentPercent?.let { pct ->
-                                    val resetPart = webUsageSnapshot.currentResetAt?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                            if (onSyncRemoteChats != null && (isWebMode || curPct != null)) {
+                                val syncLabel = curPct?.let { pct ->
+                                    val resetPart = curReset?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                                     "Sync & usage ($pct%$resetPart)"
                                 } ?: "Sync chats"
                                 DropdownMenuItem(
@@ -996,17 +936,13 @@ fun ChatScreen(
                     }
                 }
             }
-            HorizontalDivider(
-                thickness = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant
-            )
 
             if (interruptedRuns.isNotEmpty() && !isGenerating) {
                 val topRun = interruptedRuns.first()
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -1067,7 +1003,7 @@ fun ChatScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -1227,7 +1163,7 @@ fun ChatScreen(
                         var showUserActions by remember { mutableStateOf(false) }
 
                         if (isUser) {
-                            val userBubbleBg = MaterialTheme.colorScheme.surfaceContainerLow
+                            val userBubbleBg = MaterialTheme.colorScheme.surfaceContainerHigh
                             val userBubbleText = MaterialTheme.colorScheme.onSurface
                             Column(
                                 modifier = Modifier
@@ -1238,14 +1174,10 @@ fun ChatScreen(
                             ) {
                                 Surface(
                                     color = userBubbleBg,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outlineVariant
-                                    ),
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(20.dp),
                                     modifier = Modifier
                                         .widthIn(max = 318.dp)
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(RoundedCornerShape(20.dp))
                                         .combinedClickable(
                                             onClick = { showUserActions = !showUserActions },
                                             onLongClick = {
@@ -1278,7 +1210,7 @@ fun ChatScreen(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .heightIn(min = 120.dp, max = 210.dp)
-                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .clip(RoundedCornerShape(8.dp))
                                                         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                                         .clickable { lightboxGallery = imageAtts to 0 }
                                                         .testTag("msg_attachment_image_0")
@@ -1304,7 +1236,7 @@ fun ChatScreen(
                                                                     modifier = Modifier
                                                                         .weight(1f)
                                                                         .height(104.dp)
-                                                                        .clip(RoundedCornerShape(4.dp))
+                                                                        .clip(RoundedCornerShape(8.dp))
                                                                         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                                                         .clickable { lightboxGallery = imageAtts to gIdx }
                                                                         .testTag("msg_attachment_image_$gIdx")
@@ -1349,10 +1281,10 @@ fun ChatScreen(
                                                     Surface(
                                                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                                        shape = RoundedCornerShape(4.dp),
+                                                        shape = RoundedCornerShape(8.dp),
                                                         modifier = Modifier
                                                             .fillMaxWidth()
-                                                            .clip(RoundedCornerShape(4.dp))
+                                                            .clip(RoundedCornerShape(8.dp))
                                                             .clickable {
                                                                 val snippet = runCatching {
                                                                     val file = File(fAtt.localFilePath)
@@ -1416,11 +1348,11 @@ fun ChatScreen(
                                             Surface(
                                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                                shape = RoundedCornerShape(4.dp),
+                                                shape = RoundedCornerShape(8.dp),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .minimumInteractiveComponentSize()
-                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .clip(RoundedCornerShape(8.dp))
                                                     .clickable {
                                                         attachmentScope.launch {
                                                             previewingPastedArtifact = onLoadPastedArtifact(msg.pastedArtifactId)
@@ -1545,23 +1477,11 @@ fun ChatScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        border = BorderStroke(
-                                            1.dp,
-                                            MaterialTheme.colorScheme.outlineVariant
-                                        ),
-                                        shape = RoundedCornerShape(4.dp),
-                                        modifier = Modifier.size(20.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            AioOrbitalEmblem(
-                                                tint = MaterialTheme.colorScheme.onSurface,
-                                                accent = tokens.highlightRim,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                        }
-                                    }
+                                    AioOrbitalEmblem(
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        accent = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
 
                                     Text(
                                         text = msgHeaderLabel,
@@ -1571,7 +1491,7 @@ fun ChatScreen(
                                     if (msg.switchNotice.isNotBlank()) {
                                         Surface(
                                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.58f),
-                                            shape = RoundedCornerShape(4.dp),
+                                            shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier.testTag("message_switch_notice")
                                         ) {
                                             Text(
@@ -1704,7 +1624,7 @@ fun ChatScreen(
                                 if (showCodingEngineRetry) {
                                     OutlinedButton(
                                         onClick = { onRetryCodingEngine(msg) },
-                                        shape = RoundedCornerShape(4.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
                                             .testTag("retry_coding_engine_btn")
@@ -1836,23 +1756,11 @@ fun ChatScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Surface(
-                                        color = if (tokens.isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        border = BorderStroke(
-                                            1.dp,
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                        ),
-                                        shape = RoundedCornerShape(4.dp),
-                                        modifier = Modifier.size(20.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            AioOrbitalEmblem(
-                                                tint = MaterialTheme.colorScheme.onSurface,
-                                                accent = tokens.highlightRim,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                        }
-                                    }
+                                    AioOrbitalEmblem(
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        accent = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
 
                                     val waitingLabel = if (developerMode) {
                                         currentModel?.displayName ?: selectedModelId
@@ -2045,7 +1953,7 @@ fun ChatScreen(
                             val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                             scrollScope.launch { listState.animateScrollToItem(last) }
                         },
-                        shape = RoundedCornerShape(4.dp),
+                        shape = CircleShape,
                         color = if (tokens.isDark) tokens.glassSurfaceElevated else MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(
@@ -2103,7 +2011,7 @@ fun ChatScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 760.dp)
@@ -2167,7 +2075,7 @@ fun ChatScreen(
                         Box(
                             modifier = Modifier
                                 .size(58.dp)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                 .clickable { previewingAttachment = att }
                                 .testTag("chat_attachment_thumb_$idx")
@@ -2212,7 +2120,7 @@ fun ChatScreen(
                             ) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.85f),
-                                    shape = RoundedCornerShape(2.dp),
+                                    shape = CircleShape,
                                     modifier = Modifier
                                         .padding(4.dp)
                                         .size(22.dp)
@@ -2243,21 +2151,25 @@ fun ChatScreen(
                 }
             }
 
-            // Spring-Expandable Focused Attachments & Modes Tray
+            // Calm Attachments & Modes Tray
             AnimatedVisibility(
                 visible = showToolsTray,
                 enter = fadeIn(tween(110)) + expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)),
                 exit = fadeOut(tween(85)) + shrinkVertically(tween(110))
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
+                        width = 0.7.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                     ),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    tonalElevation = 0.dp,
+                    shadowElevation = 1.dp,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .widthIn(max = 760.dp)
+                        .align(Alignment.CenterHorizontally)
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
                     FlowRow(
@@ -2304,20 +2216,10 @@ fun ChatScreen(
                         )
                         ComposerToolTile(
                             icon = Icons.Outlined.Psychology,
-                            label = "Think Deeper",
+                            label = "Deep Think",
                             active = highThinkingEnabled,
                             onClick = onToggleHighThinking,
                             testTag = "chat_thinking_toggle"
-                        )
-                        ComposerToolTile(
-                            icon = Icons.Outlined.School,
-                            label = "Flashcards",
-                            active = false,
-                            onClick = {
-                                showToolsTray = false
-                                composerInput = "Create 5 interactive study flashcards on "
-                            },
-                            testTag = "chat_quick_flashcards_btn"
                         )
                         ComposerToolTile(
                             icon = Icons.Outlined.Schedule,
@@ -2344,7 +2246,6 @@ fun ChatScreen(
                             },
                             testTag = "chat_enhance_prompt_btn"
                         )
-                        // Plan Mode toggle frozen — AIO now tracks steps automatically via compact auto-todos.
                         ComposerToolTile(
                             icon = Icons.Outlined.Terminal,
                             label = stringResource(R.string.composer_open_dusk),
@@ -2370,7 +2271,7 @@ fun ChatScreen(
                 }
             }
 
-            // One slim row of active mode chips above the input (Plan Mode chip frozen)
+            // Quiet active mode pills above the composer
             val isPolishLockActive = activeSteeringMode == com.example.engine.TurnSteeringMode.SURGICAL_POLISH
             if (highThinkingEnabled || searchGroundingEnabled || isPolishLockActive) {
                 Row(
@@ -2384,23 +2285,24 @@ fun ChatScreen(
                 ) {
                     if (isPolishLockActive) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = RoundedCornerShape(4.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(999.dp))
                                 .clickable { onSetSteeringMode(com.example.engine.TurnSteeringMode.AUTO) }
                                 .testTag("chat_mode_chip_polish")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .size(6.dp)
-                                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(1.dp))
+                                        .background(MaterialTheme.colorScheme.primary, CircleShape)
                                 )
                                 Text(
                                     text = "Polish Lock",
@@ -2419,23 +2321,24 @@ fun ChatScreen(
                     }
                     if (highThinkingEnabled) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(4.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(999.dp))
                                 .clickable { onToggleHighThinking() }
                                 .testTag("chat_mode_chip_deep_think")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .size(6.dp)
-                                        .clip(RoundedCornerShape(1.dp))
+                                        .clip(CircleShape)
                                         .background(MaterialTheme.colorScheme.primary)
                                 )
                                 Text(
@@ -2455,23 +2358,24 @@ fun ChatScreen(
                     }
                     if (searchGroundingEnabled) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(4.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(999.dp))
                                 .clickable { onToggleSearchGrounding() }
                                 .testTag("chat_mode_chip_web_search")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .size(6.dp)
-                                        .clip(RoundedCornerShape(1.dp))
+                                        .clip(CircleShape)
                                         .background(MaterialTheme.colorScheme.secondary)
                                 )
                                 Text(
@@ -2496,7 +2400,7 @@ fun ChatScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 760.dp)
@@ -2567,7 +2471,7 @@ fun ChatScreen(
                         ) {
                             Button(
                                 onClick = onRetryHighDemand,
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("high_demand_retry_btn")
@@ -2579,7 +2483,7 @@ fun ChatScreen(
                             if (highDemandPause.canSwitchWebAccount) {
                                 OutlinedButton(
                                     onClick = onSwitchWebAccount,
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("high_demand_switch_account_btn")
@@ -2591,7 +2495,7 @@ fun ChatScreen(
                                 onClick = {
                                     if (developerMode) showModelPicker = true else showTierPicker = true
                                 },
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("high_demand_choose_model_btn")
@@ -2601,7 +2505,7 @@ fun ChatScreen(
                             AioTier.entries.filter { it != highDemandPause.tier }.forEach { altTier ->
                                 OutlinedButton(
                                     onClick = { onSwitchTierAndRetry(altTier) },
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("high_demand_switch_${altTier.name.lowercase()}")
@@ -2614,19 +2518,19 @@ fun ChatScreen(
                 }
             }
 
-            // Crisp flat Slate composer container
-            val cardBg = MaterialTheme.colorScheme.surfaceContainerLow
+            // Claude-inspired elevated two-tier composer card
+            val cardBg = MaterialTheme.colorScheme.surface
             val cardBorderColor = if (isComposerHighlighted) {
                 MaterialTheme.colorScheme.primary
             } else {
-                MaterialTheme.colorScheme.outlineVariant
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
             }
 
             if (!isOnline) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.38f)),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 760.dp)
@@ -2657,10 +2561,10 @@ fun ChatScreen(
             Surface(
                 color = cardBg,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                shape = RoundedCornerShape(4.dp),
-                border = BorderStroke(1.dp, cardBorderColor),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(if (isComposerHighlighted) 1.2.dp else 0.8.dp, cardBorderColor),
                 tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
+                shadowElevation = 1.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 760.dp)
@@ -2668,33 +2572,9 @@ fun ChatScreen(
                     .padding(horizontal = 14.dp)
                     .padding(top = 4.dp, bottom = 10.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showToolsTray = !showToolsTray
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("chat_tools_toggle_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Add,
-                            contentDescription = "Toggle attachments and tools",
-                            tint = if (tokens.isDark) tokens.glowPrimary.copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .size(21.dp)
-                                .graphicsLayer { rotationZ = plusRotation }
-                        )
-                    }
-
+                Column(modifier = Modifier.fillMaxWidth()) {
                     val inputTextColor = MaterialTheme.colorScheme.onSurface
-                    val placeholderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                    val placeholderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.68f)
                     BasicTextField(
                         value = composerInput,
                         onValueChange = { newText ->
@@ -2746,32 +2626,32 @@ fun ChatScreen(
                                 composerInput = newText
                             }
                         },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 15.sp,
-                            lineHeight = 20.sp,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 15.5.sp,
+                            lineHeight = 22.sp,
                             color = inputTextColor
                         ),
-                        cursorBrush = SolidColor(if (tokens.isDark) tokens.glowPrimary else MaterialTheme.colorScheme.primary),
-                        maxLines = 5,
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        maxLines = 6,
                         decorationBox = { innerTextField ->
                             Box(
                                 contentAlignment = Alignment.CenterStart,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 44.dp)
-                                    .padding(horizontal = 4.dp, vertical = 10.dp)
+                                    .heightIn(min = 38.dp)
+                                    .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 4.dp)
                             ) {
                                 if (composerInput.isEmpty()) {
                                     val hint = when {
                                         activeSteeringMode == com.example.engine.TurnSteeringMode.SURGICAL_POLISH ->
-                                            "Describe polish tweak (keeps layout & architecture)…"
+                                            "Describe polish tweak…"
                                         searchGroundingEnabled -> "Search the web and ask…"
-                                        else -> "Message AIO…"
+                                        else -> "Ask AIO anything…"
                                     }
                                     Text(
                                         text = hint,
                                         color = placeholderColor,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -2780,135 +2660,195 @@ fun ChatScreen(
                             }
                         },
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .testTag("chat_composer_input")
                     )
 
-                    if (!isGenerating && (!hasSendable || isRecordingAudio)) {
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                triggerMicOrPermission(forVoiceCall = false)
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("chat_mic_transcribe_btn")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp, end = 6.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isRecordingAudio) Icons.Outlined.Stop else Icons.Outlined.Mic,
-                                contentDescription = stringResource(R.string.cd_mic_transcribe),
-                                tint = when {
-                                    isRecordingAudio -> MaterialTheme.colorScheme.error
-                                    tokens.isDark -> tokens.glowPrimary.copy(alpha = 0.84f)
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showToolsTray = !showToolsTray
                                 },
-                                modifier = Modifier.size(20.dp)
-                            )
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("chat_tools_toggle_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Add,
+                                    contentDescription = "Toggle attachments and tools",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(21.dp)
+                                        .graphicsLayer { rotationZ = plusRotation }
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleHighThinking()
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("chat_inline_think_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Psychology,
+                                    contentDescription = "Deep Think",
+                                    tint = if (highThinkingEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleSearchGrounding()
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("chat_inline_search_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Public,
+                                    contentDescription = "Web Search",
+                                    tint = if (searchGroundingEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
-                    }
 
-                    val actionMode = when {
-                        isGenerating -> 2
-                        hasSendable -> 1
-                        else -> 0
-                    }
-                        AnimatedContent(
-                            targetState = actionMode,
-                            transitionSpec = {
-                                (fadeIn() + scaleIn(initialScale = 0.8f)) togetherWith (fadeOut() + scaleOut(targetScale = 0.8f))
-                            },
-                            label = "composer_primary_action"
-                        ) { mode ->
-                            when (mode) {
-                                2 -> {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onStopGeneration()
-                                            }
-                                            .testTag("chat_stop_button")
-                                    ) {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            shape = RoundedCornerShape(4.dp),
-                                            modifier = Modifier.size(38.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(0.dp)
+                        ) {
+                            if (!isGenerating && (!hasSendable || isRecordingAudio)) {
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        triggerMicOrPermission(forVoiceCall = false)
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("chat_mic_transcribe_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isRecordingAudio) Icons.Outlined.Stop else Icons.Outlined.Mic,
+                                        contentDescription = stringResource(R.string.cd_mic_transcribe),
+                                        tint = if (isRecordingAudio) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+
+                            val actionMode = when {
+                                isGenerating -> 2
+                                hasSendable -> 1
+                                else -> 0
+                            }
+                            AnimatedContent(
+                                targetState = actionMode,
+                                transitionSpec = {
+                                    (fadeIn() + scaleIn(initialScale = 0.8f)) togetherWith (fadeOut() + scaleOut(targetScale = 0.8f))
+                                },
+                                label = "composer_primary_action"
+                            ) { mode ->
+                                when (mode) {
+                                    2 -> {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onStopGeneration()
+                                                }
+                                                .testTag("chat_stop_button")
                                         ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(11.dp)
-                                                        .clip(RoundedCornerShape(2.dp))
-                                                        .background(MaterialTheme.colorScheme.surface)
-                                                )
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                shape = CircleShape,
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(11.dp)
+                                                            .clip(RoundedCornerShape(3.dp))
+                                                            .background(MaterialTheme.colorScheme.surface)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    1 -> {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    dispatchPrompt(composerInput)
+                                                }
+                                                .testTag("chat_send_button")
+                                        ) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.primary,
+                                                shape = CircleShape,
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.ArrowUpward,
+                                                        contentDescription = stringResource(R.string.cd_send_message),
+                                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    triggerMicOrPermission(forVoiceCall = true)
+                                                }
+                                                .testTag("chat_live_voice_btn")
+                                        ) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                shape = CircleShape,
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    AioStudioIcon(
+                                                        kind = StudioIconKind.VOICE_WAVE,
+                                                        tint = MaterialTheme.colorScheme.onSurface,
+                                                        accent = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
-                                1 -> {
-                                    // Primary PFP/theme accent scoped exclusively to the send button
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                dispatchPrompt(composerInput)
-                                            }
-                                            .testTag("chat_send_button")
-                                    ) {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.primary,
-                                            shape = RoundedCornerShape(4.dp),
-                                            modifier = Modifier.size(38.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                                                    contentDescription = stringResource(R.string.cd_send_message),
-                                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                else -> {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                triggerMicOrPermission(forVoiceCall = true)
-                                            }
-                                            .testTag("chat_live_voice_btn")
-                                    ) {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            border = BorderStroke(
-                                                1.dp,
-                                                MaterialTheme.colorScheme.outlineVariant
-                                            ),
-                                            shape = RoundedCornerShape(4.dp),
-                                            modifier = Modifier.size(38.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                AioStudioIcon(
-                                                    kind = StudioIconKind.VOICE_WAVE,
-                                                    tint = MaterialTheme.colorScheme.onSurface,
-                                                    accent = tokens.highlightRim,
-                                                    modifier = Modifier.size(19.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                            }
                         }
                     }
                 }
@@ -3063,7 +3003,7 @@ fun ChatScreen(
                                 color = if (isSelected) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.outlineVariant
                             ),
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 56.dp)
@@ -3218,7 +3158,7 @@ fun ChatScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 260.dp)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(12.dp))
                         )
                         Text(
                             text = "${bmp.width} × ${bmp.height} · ${att.mimeType}",
@@ -3234,7 +3174,7 @@ fun ChatScreen(
                         )
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 260.dp)
@@ -3360,7 +3300,6 @@ private fun formatProviderModelLabel(providerLabel: String, modelLabel: String):
 private data class StarterItem(
     val prompt: String,
     val title: String,
-    val subtitle: String,
     val icon: ImageVector
 )
 
@@ -3372,34 +3311,29 @@ private fun ChatWelcomeStage(
     onSelectStarter: (String) -> Unit,
     onBrowseModes: () -> Unit
 ) {
-    val tokens = LocalAioVisualTokens.current
     val isCompact = viewportHeight < 440.dp
     val isSpacious = viewportHeight > 580.dp
     val starters = remember {
         listOf(
             StarterItem(
                 prompt = "Build a multi-file Dusk WebGL 3D game architecture with Three.js importmap, fixed-timestep physics loop, instanced world geometry, tactical HUD, and WebAudio procedural sound effects",
-                title = "WebGL / 3D Engine",
-                subtitle = "Three.js · Importmap · GLSL",
-                icon = Icons.Outlined.SportsEsports
+                title = "3D World",
+                icon = Icons.Outlined.Public
             ),
             StarterItem(
                 prompt = "Build a multi-file Dusk HTML5 Canvas 2D simulation engine with delta-time state machine, spatial collision grid, particle pool, hitstop feedback, and responsive touch + keyboard controls",
-                title = "Canvas 2D Engine",
-                subtitle = "Fixed timestep · Input rig",
+                title = "2D Game",
                 icon = Icons.Outlined.Terminal
             ),
             StarterItem(
                 prompt = "Build a multi-file Dusk SaaS telemetry workstation dashboard with real-time SVG trend charts, filterable execution ledger, keyboard command palette, and persistent local state",
-                title = "SaaS Workstation",
-                subtitle = "Telemetry · Ledger · Palette",
+                title = "Dashboard",
                 icon = Icons.Outlined.Web
             ),
             StarterItem(
                 prompt = "Build an interactive technical architecture deck with slide transitions, live SVG system diagrams, monospace benchmarks, and keyboard/swipe navigation",
-                title = "Architecture Deck",
-                subtitle = "SVG diagrams · Benchmarks",
-                icon = Icons.Outlined.Slideshow
+                title = "Tech Brief",
+                icon = Icons.AutoMirrored.Outlined.Assignment
             )
         )
     }
@@ -3413,227 +3347,102 @@ private fun ChatWelcomeStage(
             .fillMaxWidth()
             .padding(
                 top = when {
-                    isCompact -> 12.dp
-                    isSpacious -> (viewportHeight * 0.08f).coerceAtMost(60.dp)
-                    else -> 22.dp
+                    isCompact -> 24.dp
+                    isSpacious -> (viewportHeight * 0.16f).coerceIn(48.dp, 124.dp)
+                    else -> 40.dp
                 },
-                bottom = if (isCompact) 12.dp else 20.dp
+                bottom = 24.dp
             )
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (isCompact) 14.dp else 18.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isCompact) 18.dp else 24.dp)
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shape = RoundedCornerShape(2.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(1.dp))
-                )
-                Text(
-                    text = "AIO WORKSTATION · VERIFIED PIPELINE",
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.6.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
-        }
-
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shape = RoundedCornerShape(4.dp),
-            modifier = Modifier.size(if (isCompact) 44.dp else 52.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                AioOrbitalEmblem(
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    accent = tokens.highlightRim,
-                    modifier = Modifier.size(if (isCompact) 24.dp else 28.dp)
-                )
-            }
-        }
+        AioOrbitalEmblem(
+            tint = MaterialTheme.colorScheme.primary,
+            accent = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+            modifier = Modifier.size(if (isCompact) 32.dp else 38.dp)
+        )
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.widthIn(max = 460.dp)
         ) {
             Text(
-                text = "Start a project or build",
+                text = "What would you like to build?",
                 style = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = if (isCompact) 22.sp else if (isSpacious) 27.sp else 24.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = if (isCompact) 26.sp else 31.sp,
+                    lineHeight = if (isCompact) 32.sp else 38.sp,
+                    fontWeight = FontWeight.Normal,
                     letterSpacing = (-0.5).sp
                 ),
-                fontFamily = SpaceGroteskFamily,
+                fontFamily = EditorialSerifFamily,
                 color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = "Multi-file WebGL engines, Dusk workspaces, and checkpointed production builds across frontier and compact models.",
-                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
             if (hasCustomWorkspace) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(2.dp),
+                    shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(2.dp))
+                        .clip(RoundedCornerShape(999.dp))
                         .clickable(onClick = onBrowseModes)
                         .testTag("empty_state_action_button")
                 ) {
                     Text(
                         text = workspaceName,
-                        fontFamily = JetBrainsMonoFamily,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                     )
                 }
             }
         }
 
-        Column(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 460.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            starters.chunked(2).forEachIndexed { rowIdx, rowItems ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            starters.forEachIndexed { idx, starter ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable { onSelectStarter(starter.prompt) }
+                        .testTag("chat_starter_card_$idx")
                 ) {
-                    rowItems.forEachIndexed { colIdx, starter ->
-                        val idx = rowIdx * 2 + colIdx
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            shape = RoundedCornerShape(4.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 68.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable { onSelectStarter(starter.prompt) }
-                                .testTag("chat_starter_card_$idx")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = starter.icon,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = starter.title,
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Text(
-                                    text = starter.subtitle,
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 10.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(
+                            imageVector = starter.icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = starter.title,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            fontFamily = InterFamily,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
-            }
-
-            val surprisePrompts = remember {
-                listOf(
-                    "Build a multi-file Dusk Three.js low-poly orbital docking simulator with Newtonian RCS thrusters, docking alignment reticle, and WebAudio thruster foley",
-                    "Build a multi-file Dusk Canvas 2D tactical roguelike arena with fixed-timestep AI waves, cooldown hotbar, hitstop feedback, and deterministic seed support",
-                    "Build a multi-file Dusk WebGL shader terrain flyover with custom GLSL heightmap vertex/fragment shaders, HUD altimeter, and camera autopilot",
-                    "Build a multi-file Dusk SaaS release pipeline monitor with build matrix cards, live log inspector, latency sparklines, and state-backed run history"
-                )
-            }
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.50f)),
-                shape = RoundedCornerShape(4.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .clickable { onSelectStarter(surprisePrompts.random()) }
-                    .testTag("chat_surprise_me_btn")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoFixHigh,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = stringResource(R.string.welcome_surprise_me),
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 460.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            listOf("AUTO-CHECKPOINT", "ATOMIC PATCHES", "GLSL / ES VERIFY").forEach { spec ->
-                Text(
-                    text = spec,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 9.5.sp,
-                    letterSpacing = 0.4.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                    maxLines = 1
-                )
             }
         }
     }
@@ -3747,7 +3556,7 @@ private fun AttachmentLightboxDialog(
                 ) {
                     Surface(
                         color = Color(0x991E293B),
-                        shape = RoundedCornerShape(4.dp)
+                        shape = RoundedCornerShape(12.dp)
                     ) {
                         IconButton(
                             onClick = { if (activeIndex > 0) activeIndex-- },
@@ -3763,7 +3572,7 @@ private fun AttachmentLightboxDialog(
                     }
                     Surface(
                         color = Color(0x991E293B),
-                        shape = RoundedCornerShape(4.dp)
+                        shape = RoundedCornerShape(12.dp)
                     ) {
                         IconButton(
                             onClick = { if (activeIndex < attachments.lastIndex) activeIndex++ },
@@ -3792,16 +3601,16 @@ private fun ComposerToolTile(
     testTag: String
 ) {
     Surface(
-        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(4.dp),
+        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(999.dp),
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(999.dp))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -3809,12 +3618,12 @@ private fun ComposerToolTile(
                 imageVector = icon,
                 contentDescription = label,
                 tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(17.dp)
+                modifier = Modifier.size(16.dp)
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
             )
         }
@@ -3970,7 +3779,7 @@ private fun InlinePlanProposalCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp)
@@ -3989,7 +3798,7 @@ private fun InlinePlanProposalCard(
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { expandedSteps = !expandedSteps }
                         .testTag("plan_proposal_collapse_toggle"),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -3997,12 +3806,12 @@ private fun InlinePlanProposalCard(
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.size(34.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Outlined.Assignment,
+                                imageVector = Icons.AutoMirrored.Outlined.Assignment,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.size(18.dp)
@@ -4143,12 +3952,12 @@ private fun InlinePlanProposalCard(
             if (expandedSteps && proposal.markdown.isNotBlank()) {
                 Surface(
                     color = Color.Transparent,
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(end = 8.dp)
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { showFullMarkdown = !showFullMarkdown }
                         .testTag("plan_proposal_expand_md_btn")
                 ) {
@@ -4179,7 +3988,7 @@ private fun InlinePlanProposalCard(
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(end = 8.dp)
@@ -4215,7 +4024,7 @@ private fun InlinePlanProposalCard(
                                 onClick = {
                                     reviseText = if (reviseText.isBlank()) quick else "$reviseText, $quick"
                                 },
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                                 modifier = Modifier.minimumInteractiveComponentSize()
@@ -4239,7 +4048,7 @@ private fun InlinePlanProposalCard(
                             .testTag("plan_revise_input"),
                         placeholder = { Text("Describe changes to steps, architecture, or files…") },
                         maxLines = 4,
-                        shape = RoundedCornerShape(4.dp)
+                        shape = RoundedCornerShape(12.dp)
                     )
                 }
             }
@@ -4274,7 +4083,7 @@ private fun InlinePlanProposalCard(
                             }
                         },
                         enabled = reviseText.trim().isNotBlank(),
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("plan_revise_submit_btn")
@@ -4284,7 +4093,7 @@ private fun InlinePlanProposalCard(
                 } else {
                     OutlinedButton(
                         onClick = { showInlineRevise = true },
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -4296,7 +4105,7 @@ private fun InlinePlanProposalCard(
                     }
                     Button(
                         onClick = onProceedPlan,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)

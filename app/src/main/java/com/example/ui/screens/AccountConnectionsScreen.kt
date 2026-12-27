@@ -197,7 +197,7 @@ fun AccountConnectionsScreen(
                     else -> MaterialTheme.colorScheme.outline
                 }
                 Surface(
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
@@ -275,7 +275,7 @@ fun AccountConnectionsScreen(
             // 2. Gemini Session Health & Live Usage Meters Card
             item(key = "gemini_session_health") {
                 Surface(
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth().testTag("profile_gemini_health_card")
@@ -365,7 +365,7 @@ fun AccountConnectionsScreen(
                                             )
                                         )
                                     },
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .defaultMinSize(minHeight = 48.dp)
@@ -405,7 +405,7 @@ fun AccountConnectionsScreen(
                                             }
                                         }
                                     },
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .defaultMinSize(minHeight = 48.dp)

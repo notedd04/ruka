@@ -182,7 +182,7 @@ fun InlineActivitySegmentRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(4.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .clickable(enabled = hasExpandableDetails) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     expanded = !expanded
@@ -260,7 +260,7 @@ fun InlineActivitySegmentRow(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 10.dp, bottom = 6.dp)

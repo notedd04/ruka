@@ -56,15 +56,14 @@ enum class StudioIconKind {
 }
 
 /**
- * Tactical Obsidian Icon Housing:
- * Crisp 4dp obsidian bezel with 1dp hairline border and optional active accent ring,
- * zero fuzzy shadow blobs or glass refraction gloss.
+ * Editorial Studio Icon Housing:
+ * Soft 10dp bezel with subtle 1dp hairline border and optional active accent ring.
  */
 @Composable
 fun NeumorphicGlassIconBadge(
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
-    cornerRadius: Dp = 4.dp,
+    cornerRadius: Dp = 10.dp,
     highlighted: Boolean = false,
     costume: IconCostume = LocalIconCostume.current,
     studioIconKind: StudioIconKind? = null,
@@ -103,7 +102,8 @@ fun NeumorphicGlassIconBadge(
         else -> tokens.highlightRim
     }
 
-    val shape = RoundedCornerShape(cornerRadius.coerceAtMost(4.dp))
+    val resolvedRadius = cornerRadius.coerceIn(8.dp, 16.dp)
+    val shape = RoundedCornerShape(resolvedRadius)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -113,8 +113,8 @@ fun NeumorphicGlassIconBadge(
             .background(fillColor, shape)
             .drawBehind {
                 val cr = CornerRadius(
-                    cornerRadius.coerceAtMost(4.dp).toPx(),
-                    cornerRadius.coerceAtMost(4.dp).toPx()
+                    resolvedRadius.toPx(),
+                    resolvedRadius.toPx()
                 )
                 drawRoundRect(
                     color = borderColor,

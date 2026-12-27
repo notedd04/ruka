@@ -44,12 +44,22 @@ data class KeySourceStatus(
 class EncryptedKeyVault(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val vaultMirrorFile = java.io.File(appContext.filesDir, "aio_key_vault_map.json")
+    private val cacheLock = Any()
+    private val mirrorCache = mutableMapOf<String, String>()
+    @Volatile
+    private var lastLoadedMirrorMod: Long = -1L
+
+    init {
+        syncMirrorCacheLocked()
+    }
 
     // Non-blocking initial snapshot using preference key presence only (zero Main-Thread KeyStore IPC at launch)
     private val _statuses = MutableStateFlow(computeFastStatuses())
     val statuses: StateFlow<List<KeySourceStatus>> = _statuses.asStateFlow()
 
     fun refreshStatuses() {
+        syncMirrorCacheLocked()
         _statuses.value = computeStatuses()
     }
 
@@ -66,6 +76,7 @@ class EncryptedKeyVault(context: Context) {
         runCatching {
             val encrypted = encryptString(trimmed)
             prefs.edit().putString(provider.storageKey, encrypted).apply()
+            putMirrorEntry(provider.storageKey, encrypted)
             _statuses.value = computeStatuses()
         }
     }
@@ -73,6 +84,7 @@ class EncryptedKeyVault(context: Context) {
     fun clearVaultKey(provider: SecretProviderKey) {
         runCatching {
             prefs.edit().remove(provider.storageKey).apply()
+            putMirrorEntry(provider.storageKey, null)
             _statuses.value = computeStatuses()
         }
     }
@@ -80,6 +92,11 @@ class EncryptedKeyVault(context: Context) {
     fun clearAllSecrets() {
         runCatching {
             prefs.edit().clear().apply()
+            synchronized(cacheLock) {
+                mirrorCache.clear()
+                com.example.engine.AtomicDiskWriter.writeTextAtomically(vaultMirrorFile, "{}")
+                lastLoadedMirrorMod = vaultMirrorFile.lastModified()
+            }
             _statuses.value = computeFastStatuses()
         }
     }
@@ -96,17 +113,21 @@ class EncryptedKeyVault(context: Context) {
         val storageKey = "custom_key_$cleanAlias"
         val trimmed = rawKey.trim()
         if (trimmed.isEmpty()) {
-            runCatching { prefs.edit().remove(storageKey).apply() }
+            runCatching {
+                prefs.edit().remove(storageKey).apply()
+                putMirrorEntry(storageKey, null)
+            }
             return
         }
         runCatching {
             val encrypted = encryptString(trimmed)
             prefs.edit().putString(storageKey, encrypted).apply()
+            putMirrorEntry(storageKey, encrypted)
         }
     }
 
     private fun computeFastStatuses(): List<KeySourceStatus> = SecretProviderKey.entries.map { key ->
-        val present = runCatching { !prefs.getString(key.storageKey, null).isNullOrBlank() }.getOrDefault(false)
+        val present = !getRawEncrypted(key.storageKey).isNullOrBlank()
         KeySourceStatus(
             providerKey = key,
             hasVaultKey = present,
@@ -123,6 +144,63 @@ class EncryptedKeyVault(context: Context) {
             hasBuildSecret = false,
             maskedPreview = maskKey(vaultVal)
         )
+    }
+
+    private fun getRawEncrypted(storageKey: String): String? {
+        syncMirrorCacheLocked()
+        val fromMirror = synchronized(cacheLock) { mirrorCache[storageKey] }
+        if (!fromMirror.isNullOrBlank()) return fromMirror
+        return runCatching { prefs.getString(storageKey, null) }.getOrNull()
+    }
+
+    private fun syncMirrorCacheLocked() = synchronized(cacheLock) {
+        val mod = if (vaultMirrorFile.exists()) vaultMirrorFile.lastModified() else 0L
+        if (mod != lastLoadedMirrorMod) {
+            if (vaultMirrorFile.exists()) {
+                runCatching {
+                    val obj = org.json.JSONObject(vaultMirrorFile.readText(Charsets.UTF_8))
+                    mirrorCache.clear()
+                    val keys = obj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = obj.optString(k, "")
+                        if (v.isNotBlank()) mirrorCache[k] = v
+                    }
+                    lastLoadedMirrorMod = mod
+                }
+            } else {
+                // One-time seed from SharedPreferences for pre-existing installs
+                val seed = org.json.JSONObject()
+                runCatching {
+                    prefs.all.forEach { (k, v) ->
+                        val str = v as? String
+                        if (!str.isNullOrBlank()) {
+                            mirrorCache[k] = str
+                            seed.put(k, str)
+                        }
+                    }
+                }
+                if (seed.length() > 0) {
+                    com.example.engine.AtomicDiskWriter.writeTextAtomically(vaultMirrorFile, seed.toString())
+                    lastLoadedMirrorMod = vaultMirrorFile.lastModified()
+                } else {
+                    lastLoadedMirrorMod = 0L
+                }
+            }
+        }
+    }
+
+    private fun putMirrorEntry(storageKey: String, encryptedValue: String?) = synchronized(cacheLock) {
+        syncMirrorCacheLocked()
+        if (encryptedValue.isNullOrBlank()) {
+            mirrorCache.remove(storageKey)
+        } else {
+            mirrorCache[storageKey] = encryptedValue
+        }
+        val obj = org.json.JSONObject()
+        mirrorCache.forEach { (k, v) -> obj.put(k, v) }
+        com.example.engine.AtomicDiskWriter.writeTextAtomically(vaultMirrorFile, obj.toString())
+        lastLoadedMirrorMod = vaultMirrorFile.lastModified()
     }
 
     private fun maskKey(value: String): String {
@@ -162,7 +240,7 @@ class EncryptedKeyVault(context: Context) {
     }
 
     private fun readDecrypted(storageKey: String): String? {
-        val encoded = runCatching { prefs.getString(storageKey, null) }.getOrNull() ?: return null
+        val encoded = getRawEncrypted(storageKey) ?: return null
         return try {
             val combined = Base64.decode(encoded, Base64.NO_WRAP)
             if (combined.size < 2) return null

@@ -184,7 +184,7 @@ fun AioAppShell(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var showIntro by rememberSaveable { mutableStateOf(true) }
+    var showIntro by rememberSaveable { mutableStateOf(false) }
     var showSignInSheet by rememberSaveable { mutableStateOf(false) }
     var accountReturnRoute by rememberSaveable { mutableStateOf("chat") }
     var hasAttemptedLaunchAuth by rememberSaveable { mutableStateOf(false) }
@@ -1298,8 +1298,8 @@ fun AioAppShell(
 
                 if (showBottomNav) {
                     HorizontalDivider(
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
+                        thickness = 0.6.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                     )
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surface,
@@ -1309,9 +1309,9 @@ fun AioAppShell(
                         modifier = Modifier.testTag("aio_bottom_nav")
                     ) {
                         val navColors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.onSurface,
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
                             selectedTextColor = MaterialTheme.colorScheme.onSurface,
-                            indicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                             unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1718,7 +1718,7 @@ private fun FloatingVoiceCallOrb(
             Surface(
                 color = darkGlassPill,
                 border = BorderStroke(1.dp, darkGlassBorder),
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 shadowElevation = 2.dp,
                 modifier = Modifier
                     .heightIn(min = 52.dp)
@@ -1855,7 +1855,7 @@ private fun FloatingVoiceCallOrb(
                 Surface(
                     color = darkGlassPill,
                     border = BorderStroke(1.dp, darkGlassBorder),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     shadowElevation = 2.dp,
                     modifier = Modifier
                         .widthIn(min = 200.dp, max = 280.dp)

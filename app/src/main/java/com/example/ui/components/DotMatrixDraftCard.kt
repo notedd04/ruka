@@ -283,7 +283,7 @@ fun DotMatrixDraftCard(
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shadowElevation = 0.dp,
         modifier = modifier
@@ -458,7 +458,7 @@ fun DotMatrixDraftCard(
             if (!changeNotice.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().testTag("roadmap_plan_changed_banner")
                 ) {
                     Row(
@@ -616,7 +616,7 @@ fun DotMatrixDraftCard(
                             if (isBlockedPoint && backingPoint != null) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.32f),
-                                    shape = RoundedCornerShape(4.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth().padding(start = 18.dp).testTag("point_blocked_card_${backingPoint.id}")
                                 ) {
                                     Column(
@@ -707,7 +707,7 @@ fun DotMatrixDraftCard(
                     Spacer(Modifier.width(10.dp))
                     Button(
                         onClick = onProceedPlan,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("roadmap_proceed_btn")

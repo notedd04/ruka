@@ -33,25 +33,25 @@ import androidx.core.view.WindowCompat
 import com.example.ui.components.LocalExtendedVisuals
 
 /**
- * Canonical color scheme registry for AIO Mobile's named theme profiles:
- * - "Tactical Obsidian" (default)
- * - "Cobalt Ops"
- * - "Signal Magenta"
- * - "Amber Graphite"
- * - "Phosphor Carbon"
- * - "Glacier Slate"
+ * Canonical color scheme registry for AIO's named theme profiles:
+ * - "Terracotta" (default)
+ * - "Slate"
+ * - "Plum"
+ * - "Ochre"
+ * - "Sage"
+ * - "Graphite"
  */
 object AioThemeColorSchemes {
     fun darkSchemeFor(profile: ThemeProfile): ColorScheme = resolveColorScheme(profile, isDark = true)
     fun lightSchemeFor(profile: ThemeProfile): ColorScheme = resolveColorScheme(profile, isDark = false)
 
     fun byName(name: String): ThemeProfile = when (name.trim().lowercase()) {
-        "stone indigo", "stone_indigo", "tactical obsidian", "tactical_obsidian" -> ThemeProfile.STONE_INDIGO
-        "cobalt obsidian", "cobalt_obsidian", "cobalt ops", "cobalt_ops" -> ThemeProfile.COBALT_OBSIDIAN
-        "neon cyberpunk", "cyberpunk neon", "cyberpunk_neon", "signal magenta", "signal_magenta" -> ThemeProfile.CYBERPUNK_NEON
-        "sunset luxe", "sunset_luxe", "amber graphite", "amber_graphite" -> ThemeProfile.SUNSET_LUXE
-        "matrix amber", "matrix_amber", "phosphor carbon", "phosphor_carbon" -> ThemeProfile.MATRIX_AMBER
-        "arctic aurora", "arctic_aurora", "glacier slate", "glacier_slate" -> ThemeProfile.ARCTIC_AURORA
+        "stone indigo", "stone_indigo", "tactical obsidian", "tactical_obsidian", "terracotta" -> ThemeProfile.STONE_INDIGO
+        "cobalt obsidian", "cobalt_obsidian", "cobalt ops", "cobalt_ops", "slate" -> ThemeProfile.COBALT_OBSIDIAN
+        "neon cyberpunk", "cyberpunk neon", "cyberpunk_neon", "signal magenta", "signal_magenta", "plum" -> ThemeProfile.CYBERPUNK_NEON
+        "sunset luxe", "sunset_luxe", "amber graphite", "amber_graphite", "ochre" -> ThemeProfile.SUNSET_LUXE
+        "matrix amber", "matrix_amber", "phosphor carbon", "phosphor_carbon", "sage" -> ThemeProfile.MATRIX_AMBER
+        "arctic aurora", "arctic_aurora", "glacier slate", "glacier_slate", "graphite" -> ThemeProfile.ARCTIC_AURORA
         else -> ThemeProfile.STONE_INDIGO
     }
 }
@@ -228,11 +228,11 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 private val AioSharpShapes = Shapes(
-    extraSmall = RoundedCornerShape(2.dp),
-    small = RoundedCornerShape(4.dp),
-    medium = RoundedCornerShape(4.dp),
-    large = RoundedCornerShape(4.dp),
-    extraLarge = RoundedCornerShape(4.dp)
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(20.dp)
 )
 
 @Composable

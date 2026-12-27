@@ -407,7 +407,7 @@ fun MarkdownMessageContent(
                 is MarkdownBlock.Quote -> {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -445,7 +445,7 @@ fun MarkdownMessageContent(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -600,7 +600,7 @@ private fun DuskFilesBundleCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("dusk_files_bundle_card")
@@ -621,7 +621,7 @@ private fun DuskFilesBundleCard(
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.size(30.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -664,11 +664,11 @@ private fun DuskFilesBundleCard(
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { onOpenFile(link.projectId, link.relativePath) }
                         .testTag("dusk_file_link_${link.relativePath}")
                 ) {
@@ -750,11 +750,11 @@ private fun DuskFileLinkCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onOpen)
             .testTag("dusk_file_link_${link.relativePath}")
     ) {
@@ -887,7 +887,7 @@ private fun AioAttachmentCard(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("aio_project_attachment_${attachment.projectId}")
@@ -903,7 +903,7 @@ private fun AioAttachmentCard(
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(Brush.linearGradient(listOf(c1, c2))),
                             contentAlignment = Alignment.Center
                         ) {
@@ -995,7 +995,7 @@ private fun AioAttachmentCard(
                                     onOpenFile()
                                 }
                             },
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -1011,7 +1011,7 @@ private fun AioAttachmentCard(
                         }
                         OutlinedButton(
                             onClick = onOpenFile,
-                            shape = RoundedCornerShape(4.dp),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -1078,11 +1078,11 @@ private fun AioAttachmentCard(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable(onClick = onOpenFile)
                     .testTag("aio_attach_file_${attachment.relativePath}")
             ) {
@@ -1161,7 +1161,7 @@ private fun AioAttachmentCard(
     if (showCodeModal && previewText != null) {
         Dialog(onDismissRequest = { showCodeModal = false }) {
             Surface(
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1294,7 +1294,7 @@ private fun InlineArtworkCard(
                             }
                         }
                     },
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -1314,7 +1314,7 @@ private fun InlineArtworkCard(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         shareArtwork(context, localFile, source)
                     },
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -1557,7 +1557,7 @@ private fun InlineAudioPlayerCard(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .size(48.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(12.dp))
                     )
                 }
                 Surface(
@@ -1569,7 +1569,7 @@ private fun InlineAudioPlayerCard(
                             Toast.makeText(context, "Audio file missing or empty", Toast.LENGTH_SHORT).show()
                         }
                     },
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier
@@ -1883,7 +1883,7 @@ private fun DeviceActionCard(
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.size(40.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -1942,7 +1942,7 @@ private fun DeviceActionCard(
                             }
                         }
                     },
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("launch_device_action_btn")
                 ) {
                     Text(buttonLabel)
@@ -1989,7 +1989,7 @@ private fun InteractiveChecklistCard(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.size(32.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -2025,7 +2025,7 @@ private fun InteractiveChecklistCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 checkedMap[idx] = !checked
@@ -2038,7 +2038,7 @@ private fun InteractiveChecklistCard(
                         Box(
                             modifier = Modifier
                                 .size(22.dp)
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     if (checked) MaterialTheme.colorScheme.primary
                                     else Color.Transparent
@@ -2046,7 +2046,7 @@ private fun InteractiveChecklistCard(
                                 .border(
                                     width = 1.6.dp,
                                     color = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                    shape = RoundedCornerShape(4.dp)
+                                    shape = RoundedCornerShape(12.dp)
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -2116,7 +2116,7 @@ private fun InteractiveFlashcardDeckCard(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.size(32.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -2143,7 +2143,7 @@ private fun InteractiveFlashcardDeckCard(
                 } else {
                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                 },
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(
                     width = 1.dp,
                     color = if (showingBack) MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
@@ -2156,7 +2156,7 @@ private fun InteractiveFlashcardDeckCard(
                         rotationY = flipRotation
                         cameraDistance = 12f * density
                     }
-                    .clip(RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         isFlipped = !isFlipped
@@ -2281,7 +2281,7 @@ fun CodeBlockCard(
     Surface(
         color = tokens.codeSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column {
@@ -2307,10 +2307,10 @@ fun CodeBlockCard(
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 wrapLines = !wrapLines
@@ -2330,10 +2330,10 @@ fun CodeBlockCard(
                             1.dp,
                             if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                         ),
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 clipboard.setText(AnnotatedString(code))
@@ -2442,7 +2442,7 @@ private fun MarkdownTableCard(headers: List<String>, rows: List<List<String>>) {
     val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
 
     Surface(
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
@@ -2476,7 +2476,7 @@ private fun MarkdownTableCard(headers: List<String>, rows: List<List<String>>) {
                             copied = true
                         },
                         color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(4.dp),
+                        shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -2513,7 +2513,7 @@ private fun MarkdownTableCard(headers: List<String>, rows: List<List<String>>) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                shape = RoundedCornerShape(4.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -2647,10 +2647,10 @@ fun CitationsChipRow(
             citations.forEachIndexed { idx, c ->
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable {
                             if (c.url.startsWith("http")) {
                                 runCatching {
@@ -3542,7 +3542,7 @@ fun GeminiContinueOnSiteCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(4.dp),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("gemini_continue_on_site_card")

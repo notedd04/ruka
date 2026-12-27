@@ -27,6 +27,7 @@ import com.example.data.local.MessageEntity
 import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
 import com.example.engine.ActiveCreationSource
+import com.example.engine.AiWorkerTaskStatus
 import com.example.engine.AioModelCapabilityRouter
 import com.example.engine.AioProjectVersionManager
 import com.example.engine.AioStagedCreationEngine
@@ -272,6 +273,9 @@ class ChatViewModel(
     @Volatile
     private var pendingRebuildFailureSummary: String = ""
 
+    @Volatile
+    private var currentTurnTaskId: String? = null
+
     private fun resolveProjectIdForConversation(convId: String?): String {
         val cid = convId?.takeIf { it.isNotBlank() } ?: _activeConversationId.value.orEmpty()
         if (cid.isBlank()) return ""
@@ -447,9 +451,220 @@ class ChatViewModel(
     }
 
     fun refreshRecoverableJournal(convId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        workerObserverJob?.cancel()
+        workerObserverJob = viewModelScope.launch(Dispatchers.IO) {
+            val workerTask = container.aiWorkerCoordinator.findRecoverableTurn(convId)
+            if (workerTask != null) {
+                if (workerTask.isOngoing()) {
+                    attachToWorkerTaskInternal(workerTask)
+                    return@launch
+                } else if (workerTask.status == AiWorkerTaskStatus.FAILED && !workerTask.errorConsumed) {
+                    withContext(Dispatchers.Main) {
+                        applyWorkerTerminalState(workerTask)
+                    }
+                    container.aiWorkerCoordinator.markErrorConsumed(workerTask.taskId)
+                    return@launch
+                }
+            }
             _recoverableJournal.value = container.requestJournalStore.listRecoverableForConversation(convId).firstOrNull()
         }
+    }
+
+    private fun startObservingWorkerTask(
+        taskId: String,
+        convId: String,
+        promptForPause: String = ""
+    ) {
+        workerObserverJob?.cancel()
+        workerObserverJob = viewModelScope.launch(Dispatchers.IO) {
+            val seed = container.aiWorkerCoordinator.getActiveTask()?.takeIf { it.taskId == taskId }
+            if (seed != null) {
+                attachToWorkerTaskInternal(seed, promptForPause)
+            } else {
+                container.aiWorkerCoordinator.observeTask(taskId).collect { snap ->
+                    if (snap != null) {
+                        withContext(Dispatchers.Main) {
+                            syncUiFromWorkerSnapshot(snap, promptForPause)
+                        }
+                        if (!snap.isOngoing()) {
+                            onWorkerTurnFinished(snap)
+                        }
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            clearLiveStreamingUi()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun attachToWorkerTaskInternal(
+        initialSnapshot: com.example.engine.AiWorkerJournalSnapshot,
+        promptForPause: String = ""
+    ) {
+        withContext(Dispatchers.Main) {
+            currentTurnTaskId = initialSnapshot.taskId
+            _isGenerating.value = true
+            syncUiFromWorkerSnapshot(initialSnapshot, promptForPause)
+        }
+        container.aiWorkerCoordinator.observeTask(initialSnapshot.taskId).collect { snap ->
+            if (snap != null) {
+                withContext(Dispatchers.Main) {
+                    syncUiFromWorkerSnapshot(snap, promptForPause)
+                }
+                if (!snap.isOngoing()) {
+                    onWorkerTurnFinished(snap)
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    clearLiveStreamingUi()
+                }
+            }
+        }
+    }
+
+    private fun syncUiFromWorkerSnapshot(
+        snap: com.example.engine.AiWorkerJournalSnapshot,
+        promptForPause: String = ""
+    ) {
+        if (snap.isOngoing()) {
+            _isGenerating.value = true
+            if (snap.streamedText.isNotEmpty() || _streamingContent.value.isNotEmpty()) {
+                _streamingContent.value = snap.streamedText
+            }
+            if (snap.reasoningText.isNotEmpty()) {
+                _streamingReasoning.value = snap.reasoningText
+            }
+            _activeToolStatus.value = snap.toolStatus
+            if (!snap.noticeMessage.isNullOrBlank()) {
+                _compactionNotice.value = snap.noticeMessage
+            }
+            if (snap.segmentsJson.isNotBlank()) {
+                _streamingSegments.value = com.example.engine.TurnTimelineCodec.extractFromTrace(snap.segmentsJson)
+            }
+            if (snap.todosJson.isNotBlank()) {
+                val todos = com.example.engine.AutoTodoParser.extractFromTrace(snap.todosJson)
+                if (todos.isNotEmpty()) toolExecutor.autoTodoTracker.replace(todos)
+            }
+            if (snap.toolConfirmationsJson.isNotBlank()) {
+                val items = com.example.engine.AioToolInvocationJsonCodec.decodeList(snap.toolConfirmationsJson)
+                if (items.isNotEmpty()) {
+                    val keyMsgId = snap.pendingApprovalMsgId.ifBlank { snap.taskId }
+                    val map = _toolConfirmations.value.toMutableMap()
+                    map[keyMsgId] = items
+                    _toolConfirmations.value = map
+                    _activeConfirmationMessageId.value = snap.pendingApprovalMsgId.takeIf { it.isNotBlank() }
+                }
+            } else {
+                _activeConfirmationMessageId.value = null
+            }
+        } else {
+            applyWorkerTerminalState(snap, promptForPause)
+        }
+    }
+
+    private fun applyWorkerTerminalState(
+        snap: com.example.engine.AiWorkerJournalSnapshot,
+        promptForPause: String = ""
+    ) {
+        if (snap.toolConfirmationsJson.isNotBlank()) {
+            val items = com.example.engine.AioToolInvocationJsonCodec.decodeList(snap.toolConfirmationsJson)
+            if (items.isNotEmpty()) {
+                val keyMsgId = snap.pendingApprovalMsgId.ifBlank { snap.taskId }
+                val map = _toolConfirmations.value.toMutableMap()
+                map[keyMsgId] = items
+                _toolConfirmations.value = map
+            }
+        }
+        if (snap.status == AiWorkerTaskStatus.FAILED && !snap.errorConsumed) {
+            snap.rateLimitPromptJson?.let { raw ->
+                runCatching {
+                    val obj = JSONObject(raw)
+                    _rateLimitAskPrompt.value = com.example.ui.components.RateLimitAskPromptUi(
+                        limitedModelLabel = obj.optString("limitedModelLabel", snap.failedModelName),
+                        fallbackModelLabel = obj.optString("fallbackModelLabel", ""),
+                        nextHealthyAccountLabel = obj.optString("nextHealthyAccountLabel", "").takeIf { it.isNotBlank() },
+                        resetTimeFormatted = obj.optString("resetTimeFormatted", ""),
+                        accountLabel = obj.optString("accountLabel", "Account"),
+                        nextAccountId = obj.optString("nextAccountId", "").takeIf { it.isNotBlank() },
+                        nextModelId = obj.optString("nextModelId", "").takeIf { it.isNotBlank() }
+                    )
+                }
+            }
+            snap.emptyReplyPromptJson?.let { raw ->
+                runCatching {
+                    val obj = JSONObject(raw)
+                    _emptyReplyPrompt.value = com.example.ui.components.EmptyReplyPromptUi(
+                        messageId = obj.optString("messageId", ""),
+                        userPrompt = obj.optString("userPrompt", snap.promptSummary),
+                        modelLabel = obj.optString("modelLabel", snap.failedModelName),
+                        attemptCount = obj.optInt("attemptCount", 1),
+                        canContinueOnSite = obj.optBoolean("canContinueOnSite", true)
+                    )
+                }
+            }
+            val friendly = snap.errorMessage ?: "Failed to generate response."
+            if (!snap.errorCode.isNullOrBlank()) {
+                val resetHint = if (snap.retryAfterMs > 0L) "in ${snap.retryAfterMs / 1000L}s" else ""
+                _highDemandPause.value = HighDemandPauseState(
+                    tier = currentAioTier,
+                    message = friendly,
+                    promptText = promptForPause.ifBlank { snap.promptSummary },
+                    attachments = emptyList(),
+                    workspaceId = lastWorkspaceId,
+                    failedProviderId = snap.failedProviderId,
+                    failedModelId = snap.failedModelId,
+                    failedModelName = snap.failedModelName.ifBlank { snap.modelId },
+                    errorCode = snap.errorCode,
+                    canSwitchWebAccount = snap.canSwitchWebAccount,
+                    resetTimeHint = resetHint,
+                    isEmptyResponse = snap.isEmptyResponse
+                )
+            } else {
+                _chatError.value = friendly
+            }
+        }
+        clearLiveStreamingUi()
+    }
+
+    private suspend fun onWorkerTurnFinished(snap: com.example.engine.AiWorkerJournalSnapshot) {
+        if (snap.status == AiWorkerTaskStatus.FAILED && !snap.errorConsumed) {
+            container.aiWorkerCoordinator.markErrorConsumed(snap.taskId)
+        }
+        if (snap.status == AiWorkerTaskStatus.COMPLETED && snap.conversationId.isNotBlank()) {
+            val msgs = runCatching { container.database.messageDao().listByConversation(snap.conversationId) }.getOrDefault(emptyList())
+            val lastAssistant = msgs.lastOrNull { it.role == "assistant" }
+            if (lastAssistant != null) {
+                val hasPlanBlock = com.example.ai.PromptInjectionBuilder.extractAioPlanBlock(lastAssistant.content) != null
+                val diskPlan = if (snap.projectId.isNotBlank()) {
+                    runCatching { container.planRoadmapManager.loadOrRehydrate(snap.projectId) }.getOrNull()
+                } else null
+                val awaitingPlanApproval = diskPlan != null && (diskPlan.awaitingApproval || (diskPlan.phase == com.example.engine.PlanPhase.PLAN && !diskPlan.planApproved))
+                if (hasPlanBlock || awaitingPlanApproval) {
+                    withContext(Dispatchers.Main) {
+                        publishPlanProposalIfNeeded(
+                            convId = snap.conversationId,
+                            projectId = snap.projectId,
+                            finalContent = lastAssistant.content,
+                            isPlanRun = hasPlanBlock || awaitingPlanApproval
+                        )
+                    }
+                } else if (diskPlan != null) {
+                    syncRoadmapUiFromPlanState(diskPlan)
+                }
+            }
+        }
+    }
+
+    private fun clearLiveStreamingUi() {
+        _isGenerating.value = false
+        _streamingContent.value = ""
+        _streamingReasoning.value = ""
+        _streamingSegments.value = emptyList()
+        _activeToolStatus.value = null
+        _activeConfirmationMessageId.value = null
+        currentTurnTaskId = null
     }
 
     fun dismissRecoveredJournal() {
@@ -564,9 +779,23 @@ class ChatViewModel(
         }
     }
 
-    /** Refreshes session health, usage snapshot, and cross-checks active conversation on app resume (Spec §15). */
+    /** Refreshes session health, worker reconnects, usage snapshot, and cross-checks active conversation on app resume (Spec §15). */
     fun onAppResumeSync() {
         viewModelScope.launch(Dispatchers.IO) {
+            val activeWorker = container.aiWorkerCoordinator.findRecoverableTurn()
+            if (activeWorker != null &&
+                (activeWorker.isOngoing() || (activeWorker.status == AiWorkerTaskStatus.FAILED && !activeWorker.errorConsumed)) &&
+                activeWorker.conversationId.isNotBlank()
+            ) {
+                val curConv = _activeConversationId.value
+                if (curConv.isNullOrBlank()) {
+                    withContext(Dispatchers.Main) { openConversationById(activeWorker.conversationId) }
+                } else {
+                    refreshRecoverableJournal(curConv)
+                }
+            } else {
+                _activeConversationId.value?.let { refreshRecoverableJournal(it) }
+            }
             val prefs = container.preferencesStore.preferences.first()
             if (prefs.geminiConnectionMode != com.example.data.local.GeminiConnectionMode.WEB_SESSION) return@launch
             val ref = container.geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
@@ -579,7 +808,6 @@ class ChatViewModel(
                 container.geminiAccountSyncCoordinator.refreshUsage(ref, client)
                 val convId = _activeConversationId.value
                 if (!convId.isNullOrBlank()) {
-                    refreshRecoverableJournal(convId)
                     container.geminiAccountSyncCoordinator.crossCheckOnOpen(convId, ref, client)
                 }
             }
@@ -703,6 +931,7 @@ class ChatViewModel(
     private var activeConsentWaiter: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
 
     private var activeGenerationJob: Job? = null
+    private var workerObserverJob: Job? = null
     private var activeLiveSession: LiveSession? = null
     private var activeVoiceCallJob: Job? = null
     private var activeVoiceTurnJob: Job? = null
@@ -766,6 +995,7 @@ class ChatViewModel(
     fun updateProviderContext(catalog: List<CatalogModel>, connectedProviderIds: Set<ProviderId>) {
         latestCatalogSnapshot = catalog
         latestConnectedProviders = connectedProviderIds
+        com.example.ai.ProviderCatalogCache.save(container.appContext, catalog, connectedProviderIds)
         if (catalog.isNotEmpty()) {
             val activeProvider = _selectedProviderId.value
             val providerModels = catalog.filter { it.providerId == activeProvider && it.isAvailable }
@@ -899,6 +1129,15 @@ class ChatViewModel(
             if (recovered.isNotEmpty()) {
                 _interruptedRuns.value = recovered
             }
+            val activeWorker = container.aiWorkerCoordinator.findRecoverableTurn()
+            if (activeWorker != null &&
+                (activeWorker.isOngoing() || (activeWorker.status == AiWorkerTaskStatus.FAILED && !activeWorker.errorConsumed)) &&
+                activeWorker.conversationId.isNotBlank()
+            ) {
+                withContext(Dispatchers.Main) {
+                    openConversationById(activeWorker.conversationId)
+                }
+            }
         }
         com.example.gemini.android.GeminiForegroundTurnService.onBuildStopRequested = {
             stopGeneration()
@@ -972,6 +1211,8 @@ class ChatViewModel(
     }
 
     fun selectConversation(conversation: ConversationEntity) {
+        workerObserverJob?.cancel()
+        clearLiveStreamingUi()
         _activeConversationId.value = conversation.id
         _pendingBoundProjectId.value = null
         if (_pendingPlanProposal.value?.conversationId != conversation.id) {
@@ -988,6 +1229,8 @@ class ChatViewModel(
 
     fun openConversationById(id: String) {
         if (id.isBlank()) return
+        workerObserverJob?.cancel()
+        clearLiveStreamingUi()
         _activeConversationId.value = id
         _pendingBoundProjectId.value = null
         if (_pendingPlanProposal.value?.conversationId != id) {
@@ -1003,6 +1246,8 @@ class ChatViewModel(
     }
 
     fun startNewConversation(workspaceId: String) {
+        workerObserverJob?.cancel()
+        clearLiveStreamingUi()
         _activeConversationId.value = null
         _pendingBoundProjectId.value = null
         _recoverableJournal.value = null
@@ -1508,6 +1753,12 @@ class ChatViewModel(
                 detail = result.summary
             )
             pendingToolGateWaiters.remove("$messageId:$toolId")?.complete(result.success to result.summary)
+            container.aiWorkerCoordinator.resolveToolGate(
+                messageId = messageId,
+                toolId = toolId,
+                approved = result.success,
+                detail = result.summary
+            )
         }
     }
 
@@ -1519,6 +1770,12 @@ class ChatViewModel(
             detail = "Skipped by user"
         )
         pendingToolGateWaiters.remove("$messageId:$toolId")?.complete(false to "Skipped by user")
+        container.aiWorkerCoordinator.resolveToolGate(
+            messageId = messageId,
+            toolId = toolId,
+            approved = false,
+            detail = "Skipped by user"
+        )
     }
 
     private fun updateToolInvocationStatus(
@@ -1732,6 +1989,8 @@ class ChatViewModel(
             toolExecutor.autoTodoTracker.clear()
 
             val now = System.currentTimeMillis()
+            val taskId = "turn_${UUID.randomUUID().toString().take(8)}"
+            currentTurnTaskId = taskId
             val convId = try {
                 ensureActiveConversationId(
                     workspaceId = workspaceId,
@@ -1746,6 +2005,7 @@ class ChatViewModel(
                 _streamingContent.value = ""
                 _streamingReasoning.value = ""
                 _chatError.value = t.localizedMessage ?: "Unable to start conversation. Please retry."
+                currentTurnTaskId = null
                 return@launch
             }
             // Persist any explicit user preference directives (e.g., "stop verbose planning", "no one-shot HTML")
@@ -1893,9 +2153,7 @@ class ChatViewModel(
                         createdAtMillis = doneAt
                     )
                 )
-                _isGenerating.value = false
-                _streamingContent.value = ""
-                _streamingReasoning.value = ""
+                clearLiveStreamingUi()
                 return@launch
             }
 
@@ -1929,24 +2187,72 @@ class ChatViewModel(
                             createdAtMillis = System.currentTimeMillis()
                         )
                     )
-                    _isGenerating.value = false
-                    _streamingContent.value = ""
-                    _streamingReasoning.value = ""
+                    clearLiveStreamingUi()
                     return@launch
                 }
             }
 
-            executeStreamingCompletion(
+            dispatchTurnToWorker(
+                taskId = taskId,
                 convId = convId,
+                workspaceId = workspaceId,
+                userTextSummary = trimmed,
                 model = model,
-                attachments = effectiveAttachments,
+                attachmentMessageId = userMsg.id,
                 workspaceSystemPrompt = workspaceSystemPrompt,
                 knowledgeContextSummary = knowledgeContextSummary,
                 routingNote = routingNote,
-                catalog = catalog.ifEmpty { latestCatalogSnapshot },
                 pastedArtifacts = interceptedDescriptors
             )
         }
+    }
+
+    private fun dispatchTurnToWorker(
+        taskId: String = "turn_${UUID.randomUUID().toString().take(8)}",
+        convId: String,
+        workspaceId: String = lastWorkspaceId,
+        userTextSummary: String,
+        model: CatalogModel,
+        attachmentMessageId: String = "",
+        workspaceSystemPrompt: String,
+        knowledgeContextSummary: String,
+        routingNote: String? = null,
+        pastedArtifacts: List<com.example.ai.PastedArtifactDescriptor> = emptyList(),
+        isApprovedPlanOverride: Boolean = false
+    ) {
+        val rebuildSummary = pendingRebuildFailureSummary
+        pendingRebuildFailureSummary = ""
+        val projectId = resolveProjectIdForConversation(convId)
+        val request = com.example.engine.AiWorkerTurnRequest(
+            taskId = taskId,
+            conversationId = convId,
+            projectId = projectId,
+            workspaceId = workspaceId.ifBlank { lastWorkspaceId },
+            userTextSummary = userTextSummary,
+            model = model,
+            attachmentMessageId = attachmentMessageId,
+            workspaceSystemPrompt = workspaceSystemPrompt,
+            knowledgeContextSummary = knowledgeContextSummary,
+            customInstructions = _customInstructions.value,
+            includeWorkspaceKnowledge = _includeWorkspaceKnowledge.value,
+            routingNote = routingNote,
+            searchGroundingEnabled = _searchGroundingEnabled.value,
+            highThinkingEnabled = _highThinkingEnabled.value,
+            allowAutoFallback = activeAutoFallbackEnabled.value,
+            steeringModeName = _activeSteeringMode.value.name,
+            rebuildFailureSummary = rebuildSummary,
+            pastedArtifacts = pastedArtifacts,
+            isApprovedPlanOverride = isApprovedPlanOverride || planApprovedForNextRun
+        )
+        planApprovedForNextRun = false
+        currentTurnTaskId = taskId
+        com.example.ai.ProviderCatalogCache.save(
+            container.appContext,
+            latestCatalogSnapshot,
+            latestConnectedProviders
+        )
+        container.aiWorkerCoordinator.enqueueTurnExecution(request)
+        startObservingWorkerTask(taskId, convId, promptForPause = userTextSummary)
     }
 
     suspend fun loadPastedArtifactContent(artifactId: String): com.example.data.local.LocalSourceArtifactEntity? =
@@ -2115,14 +2421,14 @@ class ChatViewModel(
                 }
             )
             if (pendingQueue.isEmpty()) {
-                executeStreamingCompletion(
+                dispatchTurnToWorker(
                     convId = convId,
+                    workspaceId = workspaceId,
+                    userTextSummary = approveUserMsg,
                     model = model,
-                    attachments = emptyList(),
                     workspaceSystemPrompt = workspaceSystemPrompt,
                     knowledgeContextSummary = knowledgeContextSummary,
                     routingNote = routingNote,
-                    catalog = effectiveCatalog,
                     isApprovedPlanOverride = true
                 )
                 return@launch
@@ -2137,8 +2443,113 @@ class ChatViewModel(
                 allPoints = planPoints,
                 workspaceSystemPrompt = workspaceSystemPrompt,
                 knowledgeContextSummary = knowledgeContextSummary,
-                routingNote = routingNote,
-                catalog = effectiveCatalog
+                routingNote = routingNote
+            )
+        }
+    }
+
+    private fun buildPlanStepCallbacks(): com.example.engine.AiTurnCallbacks = object : com.example.engine.AiTurnCallbacks {
+        override fun onStatus(message: String?) {
+            _activeToolStatus.value = message
+        }
+
+        override fun onNotice(message: String?) {
+            _compactionNotice.value = message
+        }
+
+        override fun onStreamUpdate(
+            streamedText: String,
+            reasoningText: String,
+            segmentsJson: String,
+            todosJson: String
+        ) {
+            _streamingContent.value = streamedText
+            _streamingReasoning.value = reasoningText
+            if (segmentsJson.isNotBlank()) {
+                _streamingSegments.value = com.example.engine.TurnTimelineCodec.extractFromTrace(segmentsJson)
+            }
+            if (todosJson.isNotBlank()) {
+                val todos = com.example.engine.AutoTodoParser.extractFromTrace(todosJson)
+                if (todos.isNotEmpty()) toolExecutor.autoTodoTracker.replace(todos)
+            }
+        }
+
+        override fun onToolConfirmations(messageId: String, items: List<com.example.engine.AioToolInvocation>) {
+            val map = _toolConfirmations.value.toMutableMap()
+            map[messageId] = items
+            _toolConfirmations.value = map
+            _activeConfirmationMessageId.value = if (items.any { it.status == com.example.engine.ToolConfirmationStatus.PENDING }) {
+                messageId
+            } else null
+        }
+
+        override suspend fun awaitToolApproval(
+            messageId: String,
+            call: com.example.engine.AioToolInvocation,
+            detail: String
+        ): Pair<Boolean, String> {
+            val key = "$messageId:${call.id}"
+            val waiter = kotlinx.coroutines.CompletableDeferred<Pair<Boolean, String>>()
+            pendingToolGateWaiters[key]?.complete(false to "Replaced")
+            pendingToolGateWaiters[key] = waiter
+            val outcome = try {
+                waiter.await()
+            } finally {
+                pendingToolGateWaiters.remove(key)
+            }
+            return outcome
+        }
+
+        override suspend fun awaitConsent(sender: android.content.IntentSender): Boolean {
+            val waiter = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            activeConsentWaiter?.complete(false)
+            activeConsentWaiter = waiter
+            _pendingToolConsent.value = sender
+            return kotlinx.coroutines.withTimeoutOrNull(120_000L) { waiter.await() } ?: false
+        }
+
+        override fun onTurnError(
+            code: String,
+            friendlyMessage: String,
+            rawError: String,
+            isRateLimit: Boolean,
+            isAuthError: Boolean,
+            isEmptyResponse: Boolean,
+            providerId: String,
+            modelId: String,
+            modelLabel: String,
+            retryAfterMs: Long,
+            canSwitchWebAccount: Boolean
+        ) {
+            _highDemandPause.value = HighDemandPauseState(
+                tier = currentAioTier,
+                message = friendlyMessage,
+                promptText = "",
+                workspaceId = lastWorkspaceId,
+                failedProviderId = providerId,
+                failedModelId = modelId,
+                failedModelName = modelLabel,
+                errorCode = code,
+                canSwitchWebAccount = canSwitchWebAccount,
+                resetTimeHint = if (retryAfterMs > 0L) "in ${retryAfterMs / 1000L}s" else "",
+                isEmptyResponse = isEmptyResponse
+            )
+        }
+
+        override fun onRateLimitAskPrompt(prompt: com.example.ui.components.RateLimitAskPromptUi) {
+            _rateLimitAskPrompt.value = prompt
+        }
+
+        override fun onEmptyReplyPrompt(prompt: com.example.ui.components.EmptyReplyPromptUi) {
+            _emptyReplyPrompt.value = prompt
+        }
+
+        override fun onRoadmapProgress(stepLabel: String, phase: String, progressPercent: Int, failed: Boolean) {
+            val currentRoad = _roadmapState.value ?: return
+            _roadmapState.value = currentRoad.copy(
+                planPhaseName = phase,
+                progressPercent = progressPercent,
+                focusingOnStep = stepLabel
             )
         }
     }
@@ -2153,7 +2564,7 @@ class ChatViewModel(
         workspaceSystemPrompt: String,
         knowledgeContextSummary: String,
         routingNote: String?,
-        catalog: List<CatalogModel>
+        catalog: List<CatalogModel> = latestCatalogSnapshot
     ) {
         val totalSteps = allPoints.size.coerceAtLeast(queue.size)
         val combinedPatchedPaths = linkedSetOf<String>()
@@ -2161,8 +2572,8 @@ class ChatViewModel(
         val combinedToolConfirmations = mutableListOf<com.example.engine.AioToolInvocation>()
         val aggregatedSummary = StringBuilder()
         val aggregatedReasoning = StringBuilder()
-        val activeAdapter = container.providerRegistry.get(model.providerId)
-            ?: throw IllegalStateException("Adapter not registered for ${model.providerId.displayName}")
+        val engine = com.example.engine.AiTurnEngine(container)
+        val stepCallbacks = buildPlanStepCallbacks()
 
         try {
             var haltedByFailure = false
@@ -2191,17 +2602,31 @@ class ChatViewModel(
                     append("- Do NOT advance to later steps, emit placeholders, or declare the full plan complete.")
                 }
 
-                val stepOutcome = executeStreamingCompletion(
-                    convId = convId,
+                val stepRequest = com.example.engine.AiWorkerTurnRequest(
+                    taskId = "planstep_${UUID.randomUUID().toString().take(8)}",
+                    conversationId = convId,
+                    projectId = projectId,
+                    workspaceId = lastWorkspaceId,
+                    userTextSummary = "Step ${pt.id}: ${pt.title}",
                     model = model,
-                    attachments = emptyList(),
                     workspaceSystemPrompt = workspaceSystemPrompt,
                     knowledgeContextSummary = knowledgeContextSummary,
+                    customInstructions = _customInstructions.value,
+                    includeWorkspaceKnowledge = _includeWorkspaceKnowledge.value,
                     routingNote = routingNote,
-                    catalog = catalog,
+                    searchGroundingEnabled = _searchGroundingEnabled.value,
+                    highThinkingEnabled = _highThinkingEnabled.value,
+                    allowAutoFallback = activeAutoFallbackEnabled.value,
+                    steeringModeName = _activeSteeringMode.value.name,
                     isApprovedPlanOverride = true,
                     approvedStepOverridePrompt = stepPrompt,
                     deferMessageSaveForSequencer = true
+                )
+                val stepOutcome = engine.executeTurn(
+                    request = stepRequest,
+                    catalog = catalog.ifEmpty { latestCatalogSnapshot },
+                    connectedProviders = latestConnectedProviders,
+                    callbacks = stepCallbacks
                 )
 
                 combinedPatchedPaths.addAll(stepOutcome.patchedFilePaths)
@@ -2281,56 +2706,33 @@ class ChatViewModel(
             }
 
             if (aggregatedSummary.isNotBlank() || combinedPatchedPaths.isNotEmpty() || combinedDuskMarkers.isNotEmpty()) {
-                val preparedMsgId = "msg_${UUID.randomUUID().toString().take(10)}"
                 val finalSummaryText = aggregatedSummary.toString().ifBlank {
                     if (haltedByFailure) "Plan execution paused at a blocked step." else "Completed all $totalSteps planned steps."
                 }
-                val finalPromptCtx = buildStreamSystemPromptForSummary(model)
-                runPostStreamVerificationAndSave(
+                engine.saveAggregatedPlanSummary(
                     convId = convId,
                     projectId = projectId,
-                    buildJobId = "job_${UUID.randomUUID().toString().take(10)}",
-                    preparedAssistantMsgId = preparedMsgId,
-                    initialFinalContent = finalSummaryText,
-                    initialFinalReasoning = aggregatedReasoning.toString().trim(),
-                    initialCitations = emptyList(),
-                    activeModel = model,
-                    activeAdapter = activeAdapter,
-                    systemPrompt = finalPromptCtx,
-                    effectiveHighThinking = _highThinkingEnabled.value,
-                    toolsSchemaString = null,
-                    isCreationRequest = combinedPatchedPaths.isNotEmpty() || combinedDuskMarkers.isNotEmpty(),
-                    isPlanRun = false,
-                    detectedCategory = null,
-                    activeCreation = null,
-                    latestUserMsg = "Approve & run plan ($planTitle)",
-                    reasoningAcc = StringBuilder(aggregatedReasoning.toString()),
-                    accumulatedToolConfirmations = combinedToolConfirmations,
+                    planTitle = planTitle,
+                    finalSummaryText = finalSummaryText,
+                    aggregatedReasoning = aggregatedReasoning.toString().trim(),
+                    model = model,
                     patchedFilePaths = combinedPatchedPaths.toList(),
                     duskFileMarkers = combinedDuskMarkers.toList(),
-                    actualModelUsed = model.id,
-                    switchNotice = "",
+                    toolConfirmations = combinedToolConfirmations,
+                    highThinkingEnabled = _highThinkingEnabled.value,
                     allowAutoFallback = activeAutoFallbackEnabled.value,
-                    invokedPlanCreateTool = false,
-                    mediaItems = emptyList()
+                    developerMode = currentDeveloperMode,
+                    aioTier = currentAioTier,
+                    defaultWorkspaceId = lastWorkspaceId,
+                    callbacks = stepCallbacks
                 )
             }
         } finally {
             _activeStepExecution.value = null
-            _activeToolStatus.value = null
-            _activeConfirmationMessageId.value = null
-            _isGenerating.value = false
-            _streamingContent.value = ""
-            _streamingReasoning.value = ""
+            clearLiveStreamingUi()
             planApprovedForNextRun = false
         }
     }
-
-    private fun buildStreamSystemPromptForSummary(model: CatalogModel): String =
-        com.example.ai.PromptInjectionBuilder.buildLightweightPrompt(
-            identityName = if (currentDeveloperMode) model.displayName else "AIO ${currentAioTier.shortLabel}",
-            intent = com.example.engine.TurnIntent.PROJECT_BUILD
-        )
 
     fun revisePlan(
         feedback: String,
@@ -2342,7 +2744,6 @@ class ChatViewModel(
         if (_isGenerating.value) return
         val cleanFeedback = feedback.trim()
         if (cleanFeedback.isBlank()) return
-        val projId = _pendingPlanProposal.value?.projectId ?: _roadmapState.value?.projectId.orEmpty()
         _planModeEnabled.value = false
         planApprovedForNextRun = false
         _pendingPlanProposal.value = null
@@ -2383,14 +2784,15 @@ class ChatViewModel(
             _chatError.value = null
             _highDemandPause.value = null
 
-            executeStreamingCompletion(
+            dispatchTurnToWorker(
                 convId = convId,
+                workspaceId = lastWorkspaceId,
+                userTextSummary = lastUser.content,
                 model = model,
-                attachments = preservedAttachments,
+                attachmentMessageId = lastUser.id,
                 workspaceSystemPrompt = workspaceSystemPrompt,
                 knowledgeContextSummary = knowledgeContextSummary,
-                routingNote = routingNote,
-                catalog = effectiveCatalog
+                routingNote = routingNote
             )
         }
     }
@@ -2420,14 +2822,15 @@ class ChatViewModel(
             _streamingReasoning.value = ""
             _chatError.value = null
             _highDemandPause.value = null
-            executeStreamingCompletion(
+            dispatchTurnToWorker(
                 convId = convId,
+                workspaceId = lastWorkspaceId,
+                userTextSummary = newContent.trim(),
                 model = model,
-                attachments = preservedAttachments,
+                attachmentMessageId = message.id,
                 workspaceSystemPrompt = workspaceSystemPrompt,
                 knowledgeContextSummary = knowledgeContextSummary,
-                routingNote = routingNote,
-                catalog = effectiveCatalog
+                routingNote = routingNote
             )
         }
     }
@@ -2473,30 +2876,35 @@ class ChatViewModel(
             _streamingContent.value = ""
             _streamingReasoning.value = ""
             _chatError.value = null
-            executeStreamingCompletion(
+            dispatchTurnToWorker(
                 convId = convId,
+                workspaceId = lastWorkspaceId,
+                userTextSummary = targetUserMsg.content,
                 model = codingModel,
-                attachments = preservedAttachments,
+                attachmentMessageId = targetUserMsg.id,
                 workspaceSystemPrompt = workspaceSystemPrompt,
                 knowledgeContextSummary = knowledgeContextSummary,
-                routingNote = if (currentDeveloperMode) "One-shot retry using ${codingModel.displayName} (selector kept on ${currentModel.displayName})" else "Retrying with coding engine…",
-                catalog = effectiveCatalog
+                routingNote = if (currentDeveloperMode) "One-shot retry using ${codingModel.displayName} (selector kept on ${currentModel.displayName})" else "Retrying with coding engine…"
             )
         }
     }
 
     fun stopGeneration() {
+        val activeTaskId = currentTurnTaskId
         val partialText = _streamingContent.value.trim()
         val partialReasoning = _streamingReasoning.value.trim()
         val convId = _activeConversationId.value
         val provId = _selectedProviderId.value.id
         val modId = _selectedModelId.value
+        workerObserverJob?.cancel()
+        workerObserverJob = null
         activeGenerationJob?.cancel()
         activeGenerationJob = null
-        _isGenerating.value = false
-        _streamingContent.value = ""
-        _streamingReasoning.value = ""
-        if (partialText.isNotBlank() && convId != null) {
+        clearLiveStreamingUi()
+        if (!activeTaskId.isNullOrBlank()) {
+            // Worker service persists partial message cleanly inside :workstation_engine
+            container.aiWorkerCoordinator.cancelWorkerTurn(activeTaskId)
+        } else if (partialText.isNotBlank() && convId != null) {
             viewModelScope.launch {
                 runCatching {
                     container.database.messageDao().upsert(
@@ -3819,4030 +4227,6 @@ class ChatViewModel(
         return newId
     }
 
-    private suspend fun executeStreamingCompletion(
-        convId: String,
-        model: CatalogModel,
-        attachments: List<ChatAttachment>,
-        workspaceSystemPrompt: String,
-        knowledgeContextSummary: String,
-        routingNote: String? = null,
-        catalog: List<CatalogModel> = latestCatalogSnapshot,
-        pastedArtifacts: List<com.example.ai.PastedArtifactDescriptor> = emptyList(),
-        isApprovedPlanOverride: Boolean = false,
-        approvedStepOverridePrompt: String? = null,
-        deferMessageSaveForSequencer: Boolean = false
-    ): StepTurnOutcome {
-        try {
-            var activeModel = model
-            val rawEntities = container.database.messageDao().listByConversation(convId)
-            val baseHistory = rawEntities
-                .map { ChatTurn(if (it.role == "assistant") "assistant" else "user", it.content) }
-            val rawHistory = if (!approvedStepOverridePrompt.isNullOrBlank()) {
-                baseHistory + ChatTurn("user", approvedStepOverridePrompt)
-            } else {
-                baseHistory
-            }
-
-            val resolvedPastedArtifacts = if (pastedArtifacts.isNotEmpty()) {
-                pastedArtifacts
-            } else {
-                val lastUserEntity = rawEntities.lastOrNull { it.role == "user" }
-                val artId = lastUserEntity?.pastedArtifactId.orEmpty()
-                if (artId.isNotBlank()) {
-                    val entity = runCatching { container.database.localSourceArtifactDao().getById(artId) }.getOrNull()
-                    if (entity != null) {
-                        listOf(
-                            com.example.ai.PastedArtifactDescriptor(
-                                artifactId = entity.id,
-                                label = entity.label,
-                                language = entity.language,
-                                lineCount = entity.lineCount,
-                                previewExcerpt = entity.content.replace("\r\n", "\n").lines().take(25).joinToString("\n")
-                            )
-                        )
-                    } else emptyList()
-                } else emptyList()
-            }
-
-            val latestUserMsg = rawHistory.lastOrNull { it.role == "user" }?.content.orEmpty()
-            val classifiedIntent = com.example.engine.IntentClassifier.classify(latestUserMsg)
-            if (classifiedIntent.isPunctuationOnly && !deferMessageSaveForSequencer) {
-                val nowMs = System.currentTimeMillis()
-                _roadmapState.value = null
-                container.database.messageDao().upsert(
-                    MessageEntity(
-                        id = "msg_${UUID.randomUUID().toString().take(10)}",
-                        conversationId = convId,
-                        role = "assistant",
-                        content = "What would you like to do next?",
-                        providerId = activeModel.providerId.id,
-                        modelId = activeModel.id,
-                        actualModelUsed = activeModel.id,
-                        createdAtMillis = nowMs
-                    )
-                )
-                return StepTurnOutcome()
-            }
-
-            // Plan Mode is frozen: never enter blocking plan-draft approval passes.
-            val isPlanRun = false
-            val isApprovedPlanRun = isApprovedPlanOverride || planApprovedForNextRun
-            _planModeEnabled.value = false
-            planApprovedForNextRun = false
-
-            val activeConvEntity = conversations.value.firstOrNull { it.id == convId }
-            val projectId = activeConvEntity?.boundProjectId?.takeIf { it.isNotBlank() }
-                ?: _pendingBoundProjectId.value?.takeIf { it.isNotBlank() }
-                ?: run {
-                    val generatedId = "proj_${convId.takeLast(10).replace(Regex("[^A-Za-z0-9_-]"), "_")}"
-                    if (activeConvEntity != null) {
-                        runCatching {
-                            container.database.conversationDao().upsert(activeConvEntity.copy(boundProjectId = generatedId))
-                        }
-                    }
-                    generatedId
-                }
-
-            val vfsManifest = runCatching { container.aioSandboxVfs.readManifest(projectId) }.getOrNull()
-            val vfsFiles = runCatching { container.aioSandboxVfs.readTextFilesForCompile(projectId) }.getOrDefault(emptyMap())
-            val existingCachedFiles = runCatching { container.projectFileCacheRepository.listProjectFiles(projectId) }.getOrDefault(emptyList())
-            val hasVfsProjectFiles = vfsFiles.keys.any { !it.startsWith("docs/") && it != "project.aio" } ||
-                existingCachedFiles.any { !it.path.startsWith("docs/") && !it.path.startsWith("artifacts/") } ||
-                (vfsManifest != null && vfsManifest.patchCount > 0)
-
-            val hasAttachedSource = attachments.any { (it.textSnippet?.length ?: 0) >= 120 } || resolvedPastedArtifacts.isNotEmpty()
-            val hasInThreadCreation = CreationSourceTracker.findLatestInHistory(rawHistory) != null
-            val rawPromptIntent = CreationSourceTracker.classifyPromptIntent(
-                prompt = latestUserMsg,
-                hasInThreadCreation = hasInThreadCreation || hasVfsProjectFiles,
-                hasExplicitSourceAttachment = hasAttachedSource
-            )
-            val isDeviceActionTurn = com.example.voice.DeviceIntentRouter.classifyUtterance(
-                transcript = latestUserMsg,
-                inputSource = com.example.voice.DeviceIntentRouter.IntentInputSource.TEXT_CHAT
-            ) != null
-            val turnIntent = com.example.engine.TurnIntentRouter.classify(
-                prompt = latestUserMsg,
-                planModeEnabled = isPlanRun,
-                webSearchEnabled = _searchGroundingEnabled.value,
-                hasActiveProjectTarget = hasInThreadCreation || isApprovedPlanRun || hasVfsProjectFiles,
-                hasAttachments = attachments.isNotEmpty() || resolvedPastedArtifacts.isNotEmpty(),
-                isDeviceActionMatch = isDeviceActionTurn
-            )
-            val promptIntent = if (turnIntent == com.example.engine.TurnIntent.CASUAL_CHAT &&
-                classifiedIntent.intent == com.example.engine.UserIntent.CHAT &&
-                !hasAttachedSource &&
-                !isApprovedPlanRun
-            ) {
-                if (_pendingPlanProposal.value == null && activePlanState.value?.points.isNullOrEmpty()) {
-                    _roadmapState.value = null
-                }
-                PromptIntent.CASUAL_CHAT
-            } else {
-                rawPromptIntent
-            }
-
-            val prefersSingleShotPrompt = com.example.engine.WorkModeResolver.prefersSingleShotCreation(latestUserMsg)
-            val prefersSingleShotNew = prefersSingleShotPrompt &&
-                !hasAttachedSource &&
-                rawPromptIntent == PromptIntent.CREATE_NEW &&
-                !hasInThreadCreation &&
-                !hasVfsProjectFiles
-
-            // 1. Recover FULL source ONLY on genuine iterative creation edits (never isolate single-shot new prompts into unrelated saved projects)
-            val savedDevFiles = if (!prefersSingleShotNew &&
-                (promptIntent == PromptIntent.EDIT_CREATION ||
-                    (promptIntent == PromptIntent.CREATE_NEW && !prefersSingleShotPrompt) ||
-                    hasVfsProjectFiles ||
-                    (!hasInThreadCreation && promptIntent != PromptIntent.CASUAL_CHAT))
-            ) {
-                runCatching { container.database.devFileDao().listAll() }.getOrElse { emptyList() }
-            } else {
-                emptyList()
-            }
-            val activeCreation: ActiveCreationSource? = if (!hasAttachedSource &&
-                !prefersSingleShotNew &&
-                !hasVfsProjectFiles &&
-                promptIntent != PromptIntent.CASUAL_CHAT &&
-                promptIntent != PromptIntent.STOP
-            ) {
-                CreationSourceTracker.resolveForFollowUp(
-                    latestUserPrompt = latestUserMsg,
-                    history = rawHistory,
-                    savedDevFiles = savedDevFiles
-                )
-            } else {
-                null
-            }
-
-            val localArtifactsForConv = if (hasAttachedSource || hasInThreadCreation ||
-                hasVfsProjectFiles ||
-                promptIntent == PromptIntent.EDIT_CREATION ||
-                savedDevFiles.isNotEmpty()
-            ) {
-                runCatching { container.database.localSourceArtifactDao().listByConversation(convId) }.getOrDefault(emptyList())
-            } else {
-                emptyList()
-            }
-
-            val isCreationRequest = isApprovedPlanRun ||
-                hasAttachedSource ||
-                activeCreation != null ||
-                (hasVfsProjectFiles && promptIntent != PromptIntent.CASUAL_CHAT && promptIntent != PromptIntent.STOP) ||
-                (turnIntent == com.example.engine.TurnIntent.PROJECT_BUILD &&
-                    (promptIntent == PromptIntent.CREATE_NEW || promptIntent == PromptIntent.EDIT_CREATION))
-
-            val shouldBindMultiFileWorkspace = !prefersSingleShotPrompt &&
-                (isApprovedPlanRun || hasAttachedSource || hasVfsProjectFiles || (isCreationRequest &&
-                    com.example.engine.WorkModeResolver.shouldUseDuskScaffold(
-                        latestUserMsg,
-                        projectIsEmpty = savedDevFiles.isEmpty() && !hasVfsProjectFiles
-                    )))
-
-            val cachedActivePath = if (!prefersSingleShotNew &&
-                (shouldBindMultiFileWorkspace || hasVfsProjectFiles || (savedDevFiles.isNotEmpty() && !prefersSingleShotPrompt) || localArtifactsForConv.isNotEmpty())
-            ) {
-                runCatching {
-                    val activePath = container.projectFileCacheRepository.syncProjectSources(
-                        projectId = projectId,
-                        activeCreation = activeCreation,
-                        savedDevFiles = savedDevFiles,
-                        pastedArtifacts = localArtifactsForConv,
-                        vfsFiles = vfsFiles,
-                        preferredEntryPath = vfsManifest?.entryPath
-                    )
-                    if (shouldBindMultiFileWorkspace) {
-                        container.aioSandboxVfs.ensureProjectWorkspace(
-                            projectId = projectId,
-                            title = activeCreation?.title
-                                ?: vfsManifest?.title?.takeIf { it.isNotBlank() }
-                                ?: activeConvEntity?.title?.takeIf { it.isNotBlank() }
-                                ?: "AIO Project",
-                            entryPath = container.aioSandboxVfs.normalizeToVfsRelativePath(activePath ?: vfsManifest?.entryPath ?: "src/index.html"),
-                            specSummary = latestUserMsg.take(600)
-                        )
-                        if (activeCreation != null) {
-                            container.aioSandboxVfs.syncSourceFileToVfs(
-                                projectId = projectId,
-                                rawPath = activePath ?: "src/index.html",
-                                content = activeCreation.rawSource,
-                                titleHint = activeCreation.title
-                            )
-                        }
-                    }
-                    activePath
-                }.getOrNull()
-            } else {
-                null
-            }
-
-            val executionProfile = com.example.ai.ModelExecutionProfile.resolve(activeModel)
-            val turnSteeringForRun = _activeSteeringMode.value
-            val turnRebuildFailureSummary = pendingRebuildFailureSummary
-            if (turnSteeringForRun != com.example.engine.TurnSteeringMode.AUTO) {
-                _activeSteeringMode.value = com.example.engine.TurnSteeringMode.AUTO
-                pendingRebuildFailureSummary = ""
-            }
-
-            val activeMemorySlice = if (shouldBindMultiFileWorkspace || hasVfsProjectFiles || cachedActivePath != null) {
-                runCatching {
-                    container.activeMemorySliceBuilder.buildSlice(
-                        projectId = projectId,
-                        userPrompt = latestUserMsg,
-                        focusFilePath = cachedActivePath,
-                        profile = executionProfile
-                    )
-                }.getOrNull()
-            } else {
-                null
-            }
-            val activeMemorySliceXml = if (prefersSingleShotPrompt && !isApprovedPlanRun && cachedActivePath == null && !hasVfsProjectFiles) {
-                ""
-            } else {
-                activeMemorySlice?.toXmlBlock().orEmpty()
-            }
-            val hasCachedActiveTarget = (cachedActivePath != null || hasVfsProjectFiles) && activeMemorySliceXml.isNotBlank()
-
-            // Never run heavy creation stage-drafting prompts or post-stream code enforcement on a Plan turn or non-build turn
-            val detectedCategory = if (isCreationRequest && !isPlanRun && !isApprovedPlanRun) {
-                AioStagedCreationEngine.detectIntendedCategory(latestUserMsg)
-            } else {
-                null
-            }
-            val stagedWorkflowInstruction = if (detectedCategory != null && !isPlanRun && !isApprovedPlanRun) {
-                AioStagedCreationEngine.buildStageReasoningPrompt(latestUserMsg, detectedCategory)
-            } else {
-                ""
-            }
-            val needsDiagnostics = DeviceActionHelper.needsDiagnosticsContext(latestUserMsg)
-            val liveDiagLine = if (needsDiagnostics) {
-                runCatching { DeviceActionHelper.collectDeviceDiagnostics(container.appContext).toCompactPromptLine() }.getOrNull()
-            } else null
-
-            val existingPlanState = if (isApprovedPlanRun) {
-                runCatching { container.planRoadmapManager.loadOrRehydrate(projectId) }.getOrNull()
-            } else null
-            val buildJobId = "job_${UUID.randomUUID().toString().take(10)}"
-            val turnCheckpoint = if (!isPlanRun && (isCreationRequest || hasCachedActiveTarget || activeCreation != null)) {
-                runCatching {
-                    container.jamCheckpointCoordinator.beginTurnCheckpoint(
-                        projectId = projectId,
-                        turnId = buildJobId,
-                        promptSummary = latestUserMsg
-                    )
-                }.getOrNull()
-            } else null
-            if (isApprovedPlanRun && existingPlanState != null && existingPlanState.points.isNotEmpty()) {
-                syncRoadmapUiFromPlanState(existingPlanState)
-            } else {
-                _roadmapState.value = null
-                _activeStepExecution.value = null
-            }
-
-            // Synthesize saved preferences + prior in-app user prompts so agents understand full workspace intent
-            val userMemoryBlock = runCatching {
-                val savedPrefs = container.database.userPreferenceDao().listAll()
-                val priorUserPrompts = rawEntities
-                    .filter { it.role == "user" }
-                    .dropLast(1)
-                    .map { it.content }
-                com.example.ai.WorkspacePreferenceMemorySynthesizer.synthesizeMemoryBlock(
-                    preferences = savedPrefs,
-                    priorUserPrompts = priorUserPrompts
-                )
-            }.getOrDefault("")
-
-            val isWebGeminiTurn = activeModel.providerId == ProviderId.GEMINI &&
-                currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
-            val toolCaps = toolExecutor.currentCapabilities()
-            val matchedSkills = if (isCreationRequest && !isPlanRun) {
-                com.example.engine.AioSkillRegistry.matchSkills(latestUserMsg, maxSkills = 3)
-            } else emptyList()
-            val directorBrief = if (isCreationRequest && !isPlanRun) {
-                com.example.engine.AioSkillRegistry.buildDirectorBrief(latestUserMsg)
-            } else ""
-            val domainSkillsBlock = com.example.engine.AioSkillRegistry.formatSkillsBlock(
-                skills = matchedSkills,
-                compactForWebSession = isWebGeminiTurn,
-                directorBrief = directorBrief
-            )
-            // Phase C: one routing policy for single-shot vs multi-file (active/bound projects edit incrementally).
-            val workMode = com.example.engine.WorkModeResolver.resolve(
-                prompt = latestUserMsg,
-                planModeEnabled = isPlanRun,
-                planApproved = isApprovedPlanRun,
-                hasActiveProjectTarget = hasCachedActiveTarget,
-                isDeviceAction = turnIntent == com.example.engine.TurnIntent.DEVICE_ACTION ||
-                    promptIntent == PromptIntent.DEVICE_ACTION,
-                isCasual = classifiedIntent.intent == com.example.engine.UserIntent.CHAT ||
-                    promptIntent == PromptIntent.CASUAL_CHAT
-            )
-            val preferSingleRunnableOutput = isCreationRequest &&
-                !isPlanRun &&
-                !isApprovedPlanRun &&
-                !hasCachedActiveTarget &&
-                (
-                    workMode == com.example.engine.WorkMode.SINGLE_SHOT ||
-                        prefersSingleShotPrompt
-                    )
-            val toolProfile = when {
-                preferSingleRunnableOutput ->
-                    com.example.engine.AioToolProfile.SINGLE_SHOT
-                isCreationRequest || isApprovedPlanRun || hasCachedActiveTarget ->
-                    com.example.engine.AioToolProfile.WORKSPACE
-                else ->
-                    com.example.engine.AioToolProfile.RESEARCH_AND_MEDIA
-            }
-            val promptCtx = StreamPromptContext(
-                projectId = projectId,
-                attachments = attachments,
-                rawHistory = rawHistory,
-                isCreationRequest = isCreationRequest,
-                isPlanRun = isPlanRun,
-                isApprovedPlanRun = isApprovedPlanRun,
-                turnIntent = turnIntent,
-                activeCreation = activeCreation,
-                workspaceSystemPrompt = workspaceSystemPrompt,
-                knowledgeContextSummary = knowledgeContextSummary,
-                resolvedPastedArtifacts = resolvedPastedArtifacts,
-                stagedWorkflowInstruction = stagedWorkflowInstruction,
-                toolCaps = toolCaps,
-                includeDeviceActionsInCoding = turnIntent == com.example.engine.TurnIntent.DEVICE_ACTION || promptIntent == PromptIntent.DEVICE_ACTION,
-                isDeviceOrDiagTurn = turnIntent == com.example.engine.TurnIntent.DEVICE_ACTION || promptIntent == PromptIntent.DEVICE_ACTION || liveDiagLine != null,
-                liveDiagLine = liveDiagLine,
-                activeMemorySliceXml = activeMemorySliceXml,
-                hasCachedActiveTarget = hasCachedActiveTarget,
-                domainSkillsBlock = domainSkillsBlock,
-                preferSingleRunnableOutput = preferSingleRunnableOutput,
-                compactForWebSession = isWebGeminiTurn,
-                userMemoryBlock = userMemoryBlock,
-                toolProfile = toolProfile,
-                steeringDirective = turnSteeringForRun.buildDirectiveBlock(
-                    priorFailureSummary = turnRebuildFailureSummary,
-                    pinnedSpecsSummary = activeMemorySlice?.constitution.orEmpty()
-                )
-            )
-
-            val contentAcc = StringBuilder()
-            val reasoningAcc = StringBuilder()
-            turnTimelineBuilder.reset()
-            _streamingSegments.value = emptyList()
-            val effectiveHighThinking = _highThinkingEnabled.value || isPlanRun ||
-                (isCreationRequest && detectedCategory != null && detectedCategory != com.example.ui.components.ArtifactCategory.ANIMATION_MOTION)
-            if (!routingNote.isNullOrBlank()) {
-                _compactionNotice.value = routingNote
-            }
-
-            // 2. Universal live web search + URL reader (skipped offline or on casual greetings/approvals)
-            var prefetchedCitations: List<GroundingCitation> = emptyList()
-            val explicitUrls = WebResearchClient.extractUrlsFromPrompt(latestUserMsg)
-            val allowAutoSearch = toolCaps.isOnline &&
-                !CreationSourceTracker.isCasualChatOrApproval(latestUserMsg) &&
-                !CreationSourceTracker.isStopOrCancelPrompt(latestUserMsg)
-            val runClientSearch = allowAutoSearch && (
-                (model.providerId != ProviderId.GEMINI &&
-                    WebResearchClient.shouldAutoSearch(latestUserMsg, _searchGroundingEnabled.value)) ||
-                    (model.providerId == ProviderId.GEMINI && !_searchGroundingEnabled.value &&
-                        WebResearchClient.shouldAutoSearch(latestUserMsg, searchGroundingEnabled = false))
-                )
-
-            val searchResults = mutableListOf<WebSearchResult>()
-            val fetchedPages = mutableListOf<WebPageExtract>()
-            if (runClientSearch) {
-                _activeToolStatus.value = "Searching live web…"
-                searchResults += WebResearchClient.searchWeb(latestUserMsg, maxResults = 5)
-            }
-            if (toolCaps.isOnline) {
-                for (url in explicitUrls.take(2)) {
-                    _activeToolStatus.value = "Reading link…"
-                    WebResearchClient.fetchAndReadUrl(url, maxChars = 4_000)?.let { fetchedPages += it }
-                }
-                if (explicitUrls.isEmpty() && searchResults.isNotEmpty() && !ProgressiveContextReader.isLowContextModel(model)) {
-                    val top = searchResults.first()
-                    WebResearchClient.fetchAndReadUrl(top.url, maxChars = 2_800)?.let { fetchedPages += it }
-                }
-            }
-            _activeToolStatus.value = null
-            val (webContextBlock, webCites) = WebResearchClient.formatResearchContext(
-                searchResults = searchResults,
-                pages = fetchedPages,
-                maxTotalChars = if (ProgressiveContextReader.isLowContextModel(model)) 2_400 else 5_500
-            )
-            prefetchedCitations = webCites
-
-            var activeAdapter = container.providerRegistry.get(activeModel.providerId)
-                ?: throw IllegalStateException("Adapter not registered for ${activeModel.providerId.displayName}")
-
-            // 3. Pre-flight capability negotiation & dynamic section-by-section progressive reader
-            val textAttachmentChars = attachments.sumOf { it.textSnippet?.length ?: 0 }
-            val activeSourceChars = if (hasCachedActiveTarget) {
-                activeMemorySlice?.activeFilesXml?.length ?: 0
-            } else {
-                activeCreation?.rawSource?.length ?: 0
-            }
-            val combinedChars = latestUserMsg.length + textAttachmentChars + activeSourceChars + webContextBlock.length
-            val needsVideoInput = attachments.any { it.bytes != null && it.mimeType.startsWith("video/") }
-            val needsVisionInput = !needsVideoInput && attachments.any { it.bitmap != null }
-            val capabilityAssessment = AioModelCapabilityRouter.assess(
-                model = activeModel,
-                inputChars = combinedChars,
-                needsVision = needsVisionInput,
-                needsVideo = needsVideoInput
-            )
-
-            var systemPrompt = buildStreamSystemPrompt(
-                targetModel = activeModel,
-                ctx = promptCtx,
-                includeVerbatimSourceInPrompt = !capabilityAssessment.requiresProgressiveReading && !hasCachedActiveTarget
-            )
-
-            var usedProgressiveReader = false
-            var requestTurns: List<ChatTurn>
-            var requestAttachments: List<ChatAttachment> = attachments
-
-            if (capabilityAssessment.requiresProgressiveReading) {
-                val sections = buildProgressiveReadingSections(activeModel, attachments, activeCreation, latestUserMsg)
-                if (sections.size >= 2) {
-                    usedProgressiveReader = true
-                    _compactionNotice.value = if (currentDeveloperMode) {
-                        "Reading ${sections.size} sections slowly for ${activeModel.displayName}…"
-                    } else {
-                        "Reading ${sections.size} sections…"
-                    }
-                    val outcome = ProgressiveContextReader.readSectionsProgressively(
-                        adapter = activeAdapter,
-                        model = activeModel,
-                        userGoal = latestUserMsg.take(600),
-                        sections = sections,
-                        maxSectionsToRead = 8
-                    ) { heading, detail ->
-                        _compactionNotice.value = "$heading · $detail"
-                    }
-                    val goalPreview = if (latestUserMsg.length > 900) {
-                        latestUserMsg.take(700) + "\n…[full prompt read in sections above]"
-                    } else latestUserMsg
-                    val synthesisPrompt = buildString {
-                        append("USER REQUEST:\n").append(goalPreview).append("\n\n")
-                        if (webContextBlock.isNotBlank()) {
-                            append(webContextBlock).append("\n\n")
-                        }
-                        if (outcome.manifestLedger.isNotBlank()) {
-                            append(outcome.manifestLedger).append("\n\n")
-                        }
-                        append("STRUCTURED READING NOTES (${outcome.sectionsRead}/${outcome.totalSections} sections read):\n")
-                        append(outcome.accumulatedNotes).append("\n\n")
-                        if (outcome.compactExcerptForFinalPass.isNotBlank()) {
-                            append("STRUCTURAL CODE ANCHORS:\n```\n")
-                            append(outcome.compactExcerptForFinalPass)
-                            append("\n```\n\n")
-                        }
-                        append("Using the exact identifiers, structure, and notes above, deliver the COMPLETE final answer or updated creation file. Preserve all existing working features unless told to change them.")
-                    }
-                    val trimmedHistory = rawHistory.dropLast(1).takeLast(2).map { turn ->
-                        turn.copy(content = turn.content.take(450))
-                    }
-                    requestTurns = trimmedHistory + ChatTurn("user", synthesisPrompt)
-                    requestAttachments = attachments.filter { it.bitmap != null || (it.bytes != null && it.textSnippet.isNullOrBlank()) }
-                    _compactionNotice.value = if (outcome.omittedSections.isNotEmpty()) {
-                        "Section reader active · ${outcome.sectionsRead}/${outcome.totalSections} sections read (${outcome.omittedSections.size} omitted for compact cap)"
-                    } else {
-                        "Section reader active · ${outcome.sectionsRead} sections inspected (${outcome.totalCharsRead / 1024} KB)"
-                    }
-                } else {
-                    val compacted = ConversationContextCompactor.compactForRequest(
-                        messages = rawHistory,
-                        systemPrompt = systemPrompt,
-                        model = model,
-                        maxRecentTurns = 6
-                    )
-                    requestTurns = appendSupplementalTurn(compacted.turns, if (isCreationRequest) null else activeCreation, webContextBlock)
-                    _compactionNotice.value = if (currentDeveloperMode && compacted.summarizedTurnCount > 0) {
-                        "Sliding window active · ${compacted.summarizedTurnCount} earlier messages summarized"
-                    } else null
-                }
-            } else {
-                // High-context models get full source placed cleanly at the top in PromptInjectionBuilder (or supplemental turn for non-coding)
-                val augmentedHistory = rawHistory.toMutableList()
-                val insertParts = buildList {
-                    if (webContextBlock.isNotBlank()) {
-                        add(webContextBlock)
-                    }
-                }
-                if (insertParts.isNotEmpty() && augmentedHistory.isNotEmpty()) {
-                    val last = augmentedHistory.last()
-                    val combinedLast = insertParts.joinToString("\n\n") + "\n\n[USER REQUEST]\n" + last.content
-                    augmentedHistory[augmentedHistory.lastIndex] = last.copy(content = combinedLast)
-                }
-
-                val compacted = ConversationContextCompactor.compactForRequest(
-                    messages = augmentedHistory,
-                    systemPrompt = systemPrompt,
-                    model = model,
-                    maxRecentTurns = 8,
-                    preserveLatestCreationSource = true
-                )
-                requestTurns = compacted.turns
-                _compactionNotice.value = if (currentDeveloperMode && compacted.summarizedTurnCount > 0) {
-                    "Sliding window active · ${compacted.summarizedTurnCount} earlier messages summarized (~${compacted.estimatedInputTokens} tok)"
-                } else {
-                    null
-                }
-            }
-
-            // PS4: Only recite roadmap state when executing an approved plan.
-            val initialRecitation = if (!isApprovedPlanRun) {
-                ""
-            } else if (isWebGeminiTurn) {
-                val activePt = existingPlanState?.activePoint
-                if (activePt != null && existingPlanState.phase == com.example.engine.PlanPhase.EXECUTE) {
-                    "Active plan step: ${activePt.id} — ${activePt.title}."
-                } else ""
-            } else {
-                runCatching {
-                    container.planRoadmapManager.buildTailRecitation(projectId, consumeOwnerNotice = true)
-                }.getOrDefault("")
-            }
-            if (initialRecitation.isNotBlank() && requestTurns.isNotEmpty()) {
-                val mutableTurns = requestTurns.toMutableList()
-                val lastTurn = mutableTurns.last()
-                mutableTurns[mutableTurns.lastIndex] = lastTurn.copy(
-                    content = lastTurn.content.trimEnd() + "\n\n" + initialRecitation
-                )
-                requestTurns = mutableTurns
-            }
-
-            val toolsSchemaString = runCatching {
-                com.example.engine.AioToolRegistry.toOpenAiToolsJsonArray(toolCaps, promptCtx.toolProfile).toString()
-            }.getOrNull()
-
-            // Respect user's explicit per-conversation auto-fallback setting
-            val allowAutoFallback = activeAutoFallbackEnabled.value
-            var attemptCount = 1
-            val firstPass = runSingleStreamPass(
-                turns = requestTurns,
-                passAttachments = requestAttachments,
-                targetModel = activeModel,
-                targetAdapter = activeAdapter,
-                targetSystemPrompt = systemPrompt,
-                effectiveHighThinking = effectiveHighThinking,
-                toolsSchemaString = toolsSchemaString,
-                isCreationRequest = isCreationRequest,
-                reasoningAcc = reasoningAcc,
-                streamToUi = true,
-                allowTools = true,
-                allowAutoFallback = allowAutoFallback,
-                convId = convId,
-                isExplicitPlanMode = isPlanRun
-            )
-            var finalContent = firstPass.text
-            var passReasoning = firstPass.reasoning
-            var citations: List<GroundingCitation> = mergeCitations(prefetchedCitations, firstPass.citations)
-            val collectedMediaItems = mutableListOf<com.example.gemini.protocol.GeminiMediaItem>().apply {
-                addAll(firstPass.mediaItems)
-            }
-            var streamError: String? = firstPass.error
-            var activeToolCalls: List<StructuredToolCall> = firstPass.toolCalls
-            var lastPassResult = firstPass
-            var actualModelUsedForMsg = firstPass.actualModelId.ifBlank { activeModel.id }
-            var modelSwitchNotice = ""
-            var tokenEstimate = (finalContent.length / 4).coerceAtLeast(1)
-
-            // 4. Reactive overflow recovery: if any provider rejects due to context length, retry section by section
-            if (finalContent.isBlank() && activeToolCalls.isEmpty() && streamError != null &&
-                (firstPass.errorKind == com.example.ai.ProviderErrorKind.CONTEXT_OVERFLOW ||
-                    ProgressiveContextReader.looksLikeContextOverflow(streamError)) &&
-                !usedProgressiveReader
-            ) {
-                val sections = buildProgressiveReadingSections(activeModel, attachments, activeCreation, latestUserMsg)
-                if (sections.isNotEmpty()) {
-                    _compactionNotice.value = "Context limit detected — reading in ${sections.size} sections…"
-                    val outcome = ProgressiveContextReader.readSectionsProgressively(
-                        adapter = activeAdapter,
-                        model = activeModel,
-                        userGoal = latestUserMsg.take(500),
-                        sections = sections,
-                        maxSectionsToRead = 6
-                    ) { heading, detail ->
-                        _compactionNotice.value = "$heading · $detail"
-                    }
-                    val retryPrompt = buildString {
-                        append("USER REQUEST:\n").append(latestUserMsg.take(650)).append("\n\n")
-                        append("READING NOTES:\n").append(outcome.accumulatedNotes).append("\n\n")
-                        if (outcome.compactExcerptForFinalPass.isNotBlank()) {
-                            append("ANCHORS:\n```\n").append(outcome.compactExcerptForFinalPass).append("\n```\n\n")
-                        }
-                        append("Produce the complete response now.")
-                    }
-                    val retryMediaOnly = attachments.filter { it.bitmap != null || (it.bytes != null && it.textSnippet.isNullOrBlank()) }
-                    attemptCount++
-                    val retryRes = runSingleStreamPass(
-                        turns = listOf(ChatTurn("user", retryPrompt)),
-                        passAttachments = retryMediaOnly,
-                        targetModel = activeModel,
-                        targetAdapter = activeAdapter,
-                        targetSystemPrompt = systemPrompt,
-                        effectiveHighThinking = effectiveHighThinking,
-                        toolsSchemaString = toolsSchemaString,
-                        isCreationRequest = isCreationRequest,
-                        reasoningAcc = reasoningAcc,
-                        streamToUi = true,
-                        allowTools = true,
-                        allowAutoFallback = allowAutoFallback,
-                        convId = convId,
-                        isExplicitPlanMode = isPlanRun
-                    )
-                    lastPassResult = retryRes
-                    if (retryRes.actualModelId.isNotBlank()) actualModelUsedForMsg = retryRes.actualModelId
-                    finalContent = retryRes.text
-                    if (retryRes.reasoning.isNotBlank()) passReasoning = retryRes.reasoning
-                    citations = mergeCitations(citations, retryRes.citations)
-                    streamError = retryRes.error
-                    activeToolCalls = retryRes.toolCalls
-                    _compactionNotice.value = "Recovered via section reader (${outcome.sectionsRead} sections)"
-                }
-            }
-
-            if (lastPassResult.errorKind == com.example.ai.ProviderErrorKind.RATE_LIMIT ||
-                lastPassResult.isRateLimit || lastPassResult.statusCode == 429
-            ) {
-                markModelRateLimited(
-                    model = activeModel,
-                    errorMessage = streamError,
-                    cooldownMs = lastPassResult.retryAfterMs,
-                    statusCode = lastPassResult.statusCode,
-                    sourceHeader = lastPassResult.sourceHeader
-                )
-            }
-
-            // 4b. Non-negotiable policy (AIO v6): NEVER silently switch providers.
-            // Only surface explicit choices (Retry, Wait until reset, Switch account, Choose another model).
-            val triedModelKeys = mutableSetOf("${activeModel.providerId.id}:${activeModel.id}")
-            var finalReasoning = reasoningAcc.toString().ifBlank { passReasoning }.trim()
-            val hasPartialOutputOnError = streamError != null && (finalContent.isNotBlank() || activeToolCalls.isNotEmpty())
-            if (hasPartialOutputOnError) {
-                val interruptionMsg = streamError.orEmpty().trim()
-                if (interruptionMsg.isNotBlank() && finalContent.isNotBlank() && !finalContent.contains(interruptionMsg.take(32))) {
-                    finalContent = "$finalContent\n\n> **Interrupted:** $interruptionMsg (partial output preserved)"
-                    _streamingContent.value = finalContent
-                }
-                _compactionNotice.value = interruptionMsg.ifBlank { "Response interrupted — partial output preserved" }
-            }
-            val receivedError = streamError != null && finalContent.isBlank() && activeToolCalls.isEmpty()
-            if (receivedError) {
-                val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
-                var errText = streamError.orEmpty()
-                var errLower = errText.lowercase()
-                var isRateLimit = lastPassResult.errorKind == com.example.ai.ProviderErrorKind.RATE_LIMIT ||
-                    lastPassResult.isRateLimit ||
-                    lastPassResult.statusCode == 429 ||
-                    "rate limit" in errLower ||
-                    "rate_limit" in errLower ||
-                    "too many requests" in errLower ||
-                    "quota exceeded" in errLower ||
-                    "resource_exhausted" in errLower
-                var isAuthErr = lastPassResult.errorKind == com.example.ai.ProviderErrorKind.AUTH_EXPIRED ||
-                    lastPassResult.statusCode == 401 ||
-                    lastPassResult.statusCode == 403 ||
-                    "auth" in errLower || "expired" in errLower || "sign in" in errLower || "app check" in errLower
-
-                val isWeb = currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
-                if (activeModel.providerId == ProviderId.GEMINI && isRateLimit && isWeb) {
-                    val prefs = container.preferencesStore.preferences.first()
-                    val accounts = container.webSessionVault.listAccounts()
-                    val currentAcctId = prefs.activeWebAccountId
-                    val otherHealthy = accounts.firstOrNull {
-                        it.id != currentAcctId && it.isHealthyForUse && container.webSessionVault.hasCookies(it.id)
-                    }
-                    val policy = prefs.webSessionLimitPolicy
-
-                    if (policy == com.example.data.local.WebSessionLimitPolicy.AUTO_SWITCH && otherHealthy != null) {
-                        container.preferencesStore.setActiveWebAccountId(otherHealthy.id)
-                        container.webSessionClient.setActiveAccount(
-                            com.example.gemini.protocol.AccountRef(
-                                id = otherHealthy.id,
-                                label = otherHealthy.label,
-                                mode = com.example.gemini.protocol.GeminiConnectionMode.WEB_SESSION
-                            )
-                        )
-                        _compactionNotice.value = "Switched to ${otherHealthy.label} after limit on ${activeModel.displayName}. Retrying turn…"
-                        attemptCount++
-                        val switchRes = runSingleStreamPass(
-                            turns = requestTurns,
-                            passAttachments = requestAttachments,
-                            targetModel = activeModel,
-                            targetAdapter = activeAdapter,
-                            targetSystemPrompt = systemPrompt,
-                            effectiveHighThinking = effectiveHighThinking,
-                            toolsSchemaString = toolsSchemaString,
-                            isCreationRequest = isCreationRequest,
-                            reasoningAcc = reasoningAcc,
-                            streamToUi = true,
-                            allowTools = true,
-                            allowAutoFallback = allowAutoFallback,
-                            convId = convId,
-                            isExplicitPlanMode = isPlanRun
-                        )
-                        lastPassResult = switchRes
-                        if (switchRes.text.isNotBlank() || switchRes.toolCalls.isNotEmpty()) {
-                            finalContent = switchRes.text
-                            passReasoning = switchRes.reasoning
-                            citations = mergeCitations(citations, switchRes.citations)
-                            streamError = switchRes.error
-                            activeToolCalls = switchRes.toolCalls
-                        } else {
-                            streamError = switchRes.error ?: streamError
-                            errText = streamError.orEmpty()
-                            errLower = errText.lowercase()
-                            isRateLimit = lastPassResult.errorKind == com.example.ai.ProviderErrorKind.RATE_LIMIT ||
-                                lastPassResult.isRateLimit || lastPassResult.statusCode == 429 ||
-                                "rate limit" in errLower || "rate_limit" in errLower ||
-                                "too many requests" in errLower || "quota exceeded" in errLower || "resource_exhausted" in errLower
-                            isAuthErr = lastPassResult.errorKind == com.example.ai.ProviderErrorKind.AUTH_EXPIRED ||
-                                lastPassResult.statusCode == 401 || lastPassResult.statusCode == 403 ||
-                                "auth" in errLower || "expired" in errLower || "sign in" in errLower || "app check" in errLower
-                        }
-                    } else if (policy == com.example.data.local.WebSessionLimitPolicy.ASK_ME) {
-                        val resetLabel = (lastPassResult.retryAfterMs ?: 0L).let {
-                            if (it > 0L) "in ${it / 1000L}s" else "at reset"
-                        }
-                        val currentAcctLabel = accounts.firstOrNull { it.id == currentAcctId }?.label ?: "Account"
-                        val fallbackModel = when {
-                            activeModel.id != "gemini-4-helium" -> "gemini-4-helium"
-                            activeModel.id != "gemini-4-hydrogen" -> "gemini-4-hydrogen"
-                            else -> "gemini-2.5-flash"
-                        }
-                        val fallbackModelName = when (fallbackModel) {
-                            "gemini-4-helium" -> "Gemini 4 Helium"
-                            "gemini-4-hydrogen" -> "Gemini 4 Hydrogen"
-                            else -> "Gemini 2.5 Flash"
-                        }
-                        _rateLimitAskPrompt.value = com.example.ui.components.RateLimitAskPromptUi(
-                            limitedModelLabel = activeModel.displayName,
-                            fallbackModelLabel = fallbackModelName,
-                            nextHealthyAccountLabel = otherHealthy?.label,
-                            resetTimeFormatted = resetLabel,
-                            accountLabel = currentAcctLabel,
-                            nextAccountId = otherHealthy?.id,
-                            nextModelId = fallbackModel
-                        )
-                    }
-                }
-
-                if (streamError != null && isWeb && finalContent.isBlank() && activeToolCalls.isEmpty() &&
-                    ("empty response" in errLower || "empty or incomplete" in errLower || "incomplete reply" in errLower)
-                ) {
-                    val fallbackMsgId = "msg_${System.currentTimeMillis()}"
-                    _emptyReplyPrompt.value = com.example.ui.components.EmptyReplyPromptUi(
-                        messageId = fallbackMsgId,
-                        userPrompt = latestUserMsg.take(120),
-                        modelLabel = activeModel.displayName,
-                        attemptCount = attemptCount,
-                        canContinueOnSite = true
-                    )
-                }
-
-                val codeLabel = when {
-                    isAuthErr -> "AUTH_EXPIRED"
-                    isRateLimit -> "RATE_LIMITED"
-                    "high demand" in errLower || "busy" in errLower || "overload" in errLower -> "BUSY"
-                    else -> "NETWORK"
-                }
-                val friendlyMessage = when {
-                    activeModel.providerId == ProviderId.GEMINI && isAuthErr ->
-                        "Your Gemini session needs to reconnect before continuing."
-                    activeModel.providerId == ProviderId.GEMINI && isRateLimit ->
-                        "${activeModel.displayName} reached its limit. Wait for reset, switch account, or choose another model."
-                    lastPassResult.statusCode == 402 ->
-                        "${activeModel.displayName} requires a paid key (HTTP 402). Add a key or choose another model."
-                    errText.isNotBlank() -> errText
-                    else -> "${activeModel.displayName} did not respond right now — request paused."
-                }
-                _chatError.value = if (currentDeveloperMode) errText.ifBlank { friendlyMessage } else null
-                _highDemandPause.value = HighDemandPauseState(
-                    tier = currentAioTier,
-                    message = friendlyMessage,
-                    promptText = latestUserMsg,
-                    attachments = attachments,
-                    workspaceId = savedWs,
-                    failedProviderId = activeModel.providerId.id,
-                    failedModelId = activeModel.id,
-                    failedModelName = activeModel.displayName,
-                    errorCode = codeLabel,
-                    canSwitchWebAccount = activeModel.providerId == ProviderId.GEMINI,
-                    resetTimeHint = (lastPassResult.retryAfterMs ?: 0L).let { retryMs ->
-                        if (retryMs > 0L) {
-                            val secs = (retryMs / 1000L).coerceAtLeast(1L)
-                            "Retry available in ~${secs}s"
-                        } else ""
-                    }
-                )
-                container.diagnosticsLogger.logEvent(
-                    tag = "ChatFailoverGuard",
-                    message = "Paused without silent provider switch: provider=${activeModel.providerId.id}, model=${activeModel.id}, code=$codeLabel, err=${errText.take(180)}"
-                )
-            }
-
-            // 4c. Automatic false-refusal recovery ONLY when opt-in autoFallbackEnabled is true
-            if (!currentDeveloperMode &&
-                allowAutoFallback &&
-                finalContent.isNotBlank() &&
-                com.example.ai.RefusalDetector.isFalseRefusal(finalContent, finalReasoning, latestUserMsg)
-            ) {
-                val recoveryModel = AioModelCapabilityRouter.selectCodingEngineFallback(
-                    currentModel = activeModel,
-                    catalog = catalog.ifEmpty { latestCatalogSnapshot },
-                    connectedProviderIds = latestConnectedProviders,
-                    needsVision = needsVisionInput,
-                    needsVideo = needsVideoInput,
-                    allowPaidFallback = !activeModel.isFree,
-                    excludeModelKeys = triedModelKeys
-                )
-                val recoveryAdapter = recoveryModel?.let { container.providerRegistry.get(it.providerId) }
-                if (recoveryModel != null && recoveryAdapter != null) {
-                    triedModelKeys.add("${recoveryModel.providerId.id}:${recoveryModel.id}")
-                    modelSwitchNotice = "Switched to ${recoveryModel.displayName}: Coding fallback"
-                    activeModel = recoveryModel
-                    activeAdapter = recoveryAdapter
-                    actualModelUsedForMsg = recoveryModel.id
-                    systemPrompt = buildStreamSystemPrompt(
-                        targetModel = recoveryModel,
-                        ctx = promptCtx,
-                        includeVerbatimSourceInPrompt = !hasCachedActiveTarget
-                    )
-                    _compactionNotice.value = modelSwitchNotice
-                    _streamingContent.value = ""
-                    reasoningAcc.clear()
-                    _streamingReasoning.value = ""
-                    turnTimelineBuilder.reset()
-                    _streamingSegments.value = emptyList()
-
-                    val recCompacted = ConversationContextCompactor.compactForRequest(
-                        messages = rawHistory,
-                        systemPrompt = systemPrompt,
-                        model = recoveryModel,
-                        maxRecentTurns = if (ProgressiveContextReader.isLowContextModel(recoveryModel)) 4 else 8
-                    )
-                    val recTurns = appendSupplementalTurn(recCompacted.turns, if (hasCachedActiveTarget) null else activeCreation, webContextBlock)
-                    val recRes = runSingleStreamPass(
-                        turns = recTurns,
-                        passAttachments = attachments,
-                        targetModel = recoveryModel,
-                        targetAdapter = recoveryAdapter,
-                        targetSystemPrompt = systemPrompt,
-                        effectiveHighThinking = effectiveHighThinking,
-                        toolsSchemaString = toolsSchemaString,
-                        isCreationRequest = isCreationRequest,
-                        reasoningAcc = reasoningAcc,
-                        streamToUi = true,
-                        allowTools = true,
-                        allowAutoFallback = allowAutoFallback,
-                        convId = convId,
-                        isExplicitPlanMode = isPlanRun
-                    )
-                    if (recRes.text.isNotBlank() || recRes.toolCalls.isNotEmpty()) {
-                        lastPassResult = recRes
-                        finalContent = recRes.text
-                        finalReasoning = reasoningAcc.toString().ifBlank { recRes.reasoning }.trim()
-                        citations = mergeCitations(citations, recRes.citations)
-                        activeToolCalls = recRes.toolCalls
-                        if (recRes.actualModelId.isNotBlank()) actualModelUsedForMsg = recRes.actualModelId
-                    }
-                }
-            }
-
-            // 5. Multi-step Autonomous Codespace offload + agentic tool loop & verification/persistence
-            val preparedAssistantMsgId = "msg_${UUID.randomUUID().toString().take(10)}"
-            if (passReasoning.isNotBlank() && reasoningAcc.isBlank()) {
-                reasoningAcc.append(passReasoning.trim())
-                _streamingReasoning.value = reasoningAcc.toString()
-            }
-
-            val effectiveReceivedError = streamError != null && finalContent.isBlank() && activeToolCalls.isEmpty()
-            val accumulatedToolConfirmations = mutableListOf<com.example.engine.AioToolInvocation>()
-            if (finalContent.isNotBlank() || activeToolCalls.isNotEmpty()) {
-                val loopOutcome = runAgenticToolLoop(
-                    convId = convId,
-                    projectId = projectId,
-                    preparedAssistantMsgId = preparedAssistantMsgId,
-                    initialContent = finalContent,
-                    initialReasoning = finalReasoning,
-                    initialCitations = citations,
-                    initialToolCalls = activeToolCalls,
-                    initialReasoningBlocks = lastPassResult.reasoningBlocks,
-                    requestTurns = requestTurns,
-                    activeModel = activeModel,
-                    activeAdapter = activeAdapter,
-                    systemPrompt = systemPrompt,
-                    effectiveHighThinking = effectiveHighThinking,
-                    toolsSchemaString = toolsSchemaString,
-                    isCreationRequest = isCreationRequest || isPlanRun,
-                    isPlanRun = isPlanRun,
-                    isApprovedPlanRun = isApprovedPlanRun,
-                    reasoningAcc = reasoningAcc,
-                    accumulatedToolConfirmations = accumulatedToolConfirmations,
-                    allowAutoFallback = allowAutoFallback,
-                    catalog = catalog.ifEmpty { latestCatalogSnapshot },
-                    triedModelKeys = triedModelKeys,
-                    turnCheckpointId = turnCheckpoint?.checkpointId.orEmpty(),
-                    rebuildSystemPrompt = { newModel ->
-                        val newIsWebGemini = newModel.providerId == ProviderId.GEMINI &&
-                            currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
-                        buildStreamSystemPrompt(
-                            targetModel = newModel,
-                            ctx = promptCtx.copy(compactForWebSession = newIsWebGemini),
-                            includeVerbatimSourceInPrompt = !hasCachedActiveTarget
-                        )
-                    }
-                )
-                finalContent = loopOutcome.finalContent
-                finalReasoning = loopOutcome.finalReasoning
-                citations = loopOutcome.citations
-                if (loopOutcome.switchNotice.isNotBlank()) modelSwitchNotice = loopOutcome.switchNotice
-                if (loopOutcome.actualModelId.isNotBlank()) actualModelUsedForMsg = loopOutcome.actualModelId
-                val postLoopModel = loopOutcome.finalModel ?: activeModel
-                val postLoopAdapter = loopOutcome.finalAdapter ?: activeAdapter
-                val postLoopSystemPrompt = loopOutcome.updatedSystemPrompt ?: systemPrompt
-
-                if (deferMessageSaveForSequencer) {
-                    return StepTurnOutcome(
-                        finalContent = finalContent,
-                        finalReasoning = finalReasoning,
-                        patchedFilePaths = loopOutcome.patchedFilePaths,
-                        duskFileMarkers = loopOutcome.duskFileMarkers,
-                        toolConfirmations = accumulatedToolConfirmations.toList(),
-                        error = streamError
-                    )
-                }
-
-                runPostStreamVerificationAndSave(
-                    convId = convId,
-                    projectId = projectId,
-                    buildJobId = buildJobId,
-                    preparedAssistantMsgId = preparedAssistantMsgId,
-                    initialFinalContent = finalContent,
-                    initialFinalReasoning = finalReasoning,
-                    initialCitations = citations,
-                    activeModel = postLoopModel,
-                    activeAdapter = postLoopAdapter,
-                    systemPrompt = postLoopSystemPrompt,
-                    effectiveHighThinking = effectiveHighThinking,
-                    toolsSchemaString = toolsSchemaString,
-                    isCreationRequest = isCreationRequest,
-                    isPlanRun = isPlanRun,
-                    detectedCategory = detectedCategory,
-                    activeCreation = activeCreation,
-                    latestUserMsg = latestUserMsg,
-                    reasoningAcc = reasoningAcc,
-                    accumulatedToolConfirmations = accumulatedToolConfirmations,
-                    patchedFilePaths = loopOutcome.patchedFilePaths,
-                    duskFileMarkers = loopOutcome.duskFileMarkers,
-                    actualModelUsed = actualModelUsedForMsg,
-                    switchNotice = modelSwitchNotice,
-                    allowAutoFallback = allowAutoFallback,
-                    invokedPlanCreateTool = loopOutcome.invokedPlanCreateTool,
-                    mediaItems = collectedMediaItems.distinctBy { it.id + ":" + it.url },
-                    preferSingleRunnableOutput = preferSingleRunnableOutput,
-                    turnCheckpointId = turnCheckpoint?.checkpointId.orEmpty(),
-                    executionProfile = com.example.ai.ModelExecutionProfile.resolve(postLoopModel),
-                    steeringDirective = turnSteeringForRun.buildDirectiveBlock(
-                        priorFailureSummary = turnRebuildFailureSummary,
-                        pinnedSpecsSummary = activeMemorySlice?.constitution.orEmpty()
-                    )
-                )
-                return StepTurnOutcome(
-                    finalContent = finalContent,
-                    finalReasoning = finalReasoning,
-                    patchedFilePaths = loopOutcome.patchedFilePaths,
-                    duskFileMarkers = loopOutcome.duskFileMarkers,
-                    toolConfirmations = accumulatedToolConfirmations.toList(),
-                    error = null
-                )
-            } else if (!effectiveReceivedError) {
-                if (deferMessageSaveForSequencer) {
-                    return StepTurnOutcome(
-                        error = "${activeModel.displayName} returned an empty response."
-                    )
-                }
-                if (currentDeveloperMode) {
-                    _chatError.value = "${activeModel.displayName} returned an empty response. Please retry or switch models."
-                } else {
-                    _chatError.value = null
-                    val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
-                    _highDemandPause.value = HighDemandPauseState(
-                        tier = currentAioTier,
-                        message = "The model powering AIO is under high demand right now — request paused.",
-                        promptText = latestUserMsg,
-                        attachments = attachments,
-                        workspaceId = savedWs
-                    )
-                }
-                return StepTurnOutcome(error = "${activeModel.displayName} returned an empty response.")
-            }
-            return StepTurnOutcome(error = streamError)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!deferMessageSaveForSequencer) {
-                if (currentDeveloperMode) {
-                    _chatError.value = e.localizedMessage ?: "Failed to generate response."
-                } else {
-                    _chatError.value = null
-                    val rawMsgs = runCatching { container.database.messageDao().listByConversation(convId) }.getOrDefault(emptyList())
-                    val lastUserText = rawMsgs.lastOrNull { it.role == "user" }?.content.orEmpty()
-                    val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
-                    _highDemandPause.value = HighDemandPauseState(
-                        tier = currentAioTier,
-                        message = "The model powering AIO is under high demand right now — request paused.",
-                        promptText = lastUserText,
-                        attachments = attachments,
-                        workspaceId = savedWs
-                    )
-                }
-            }
-            return StepTurnOutcome(error = e.localizedMessage ?: "Failed to generate response.")
-        } finally {
-            _activeToolStatus.value = null
-            _activeConfirmationMessageId.value = null
-            if (!deferMessageSaveForSequencer &&
-                _pendingPlanProposal.value == null &&
-                activePlanState.value?.points.isNullOrEmpty()
-            ) {
-                _roadmapState.value = null
-            }
-            if (!deferMessageSaveForSequencer) {
-                _isGenerating.value = false
-                _streamingContent.value = ""
-                _streamingReasoning.value = ""
-                turnTimelineBuilder.reset()
-                _streamingSegments.value = emptyList()
-            }
-            pendingToolGateWaiters.keys.toList().forEach { key ->
-                pendingToolGateWaiters.remove(key)?.complete(false to "Cancelled")
-            }
-            activeConsentWaiter?.complete(false)
-            activeConsentWaiter = null
-        }
-    }
-
-    private data class StepTurnOutcome(
-        val finalContent: String = "",
-        val finalReasoning: String = "",
-        val patchedFilePaths: List<String> = emptyList(),
-        val duskFileMarkers: List<String> = emptyList(),
-        val toolConfirmations: List<com.example.engine.AioToolInvocation> = emptyList(),
-        val error: String? = null
-    )
-
-    private data class StreamPromptContext(
-        val projectId: String,
-        val attachments: List<ChatAttachment>,
-        val rawHistory: List<ChatTurn>,
-        val isCreationRequest: Boolean,
-        val isPlanRun: Boolean = false,
-        val isApprovedPlanRun: Boolean = false,
-        val turnIntent: com.example.engine.TurnIntent = com.example.engine.TurnIntent.CASUAL_CHAT,
-        val activeCreation: ActiveCreationSource?,
-        val workspaceSystemPrompt: String,
-        val knowledgeContextSummary: String,
-        val resolvedPastedArtifacts: List<com.example.ai.PastedArtifactDescriptor>,
-        val stagedWorkflowInstruction: String,
-        val toolCaps: com.example.engine.ToolEnvironmentCapabilities,
-        val includeDeviceActionsInCoding: Boolean,
-        val isDeviceOrDiagTurn: Boolean,
-        val liveDiagLine: String?,
-        val activeMemorySliceXml: String = "",
-        val hasCachedActiveTarget: Boolean = false,
-        val domainSkillsBlock: String = "",
-        val preferSingleRunnableOutput: Boolean = false,
-        val compactForWebSession: Boolean = false,
-        val userMemoryBlock: String = "",
-        val toolProfile: com.example.engine.AioToolProfile = com.example.engine.AioToolProfile.WORKSPACE,
-        val steeringDirective: String = ""
-    )
-
-    private data class StreamPassResult(
-        val text: String,
-        val reasoning: String,
-        val citations: List<GroundingCitation>,
-        val error: String?,
-        val errorKind: com.example.ai.ProviderErrorKind = com.example.ai.ProviderErrorKind.UNKNOWN,
-        val stopReason: String = "",
-        val toolCalls: List<StructuredToolCall> = emptyList(),
-        val reasoningBlocks: List<com.example.ai.ReasoningBlock> = emptyList(),
-        val actualModelId: String = "",
-        val providerId: String = "",
-        val routePath: String = "",
-        val thinkingLevelUsed: String = "",
-        val statusCode: Int? = null,
-        val promptTokens: Int = 0,
-        val cachedTokens: Int = 0,
-        val outputTokens: Int = 0,
-        val latencyMs: Long = 0L,
-        val isRateLimit: Boolean = false,
-        val retryAfterMs: Long? = null,
-        val sourceHeader: String = "",
-        val mediaItems: List<com.example.gemini.protocol.GeminiMediaItem> = emptyList()
-    )
-
-    private data class AgenticLoopOutcome(
-        val finalContent: String,
-        val finalReasoning: String,
-        val citations: List<GroundingCitation>,
-        val patchedFilePaths: List<String> = emptyList(),
-        val duskFileMarkers: List<String> = emptyList(),
-        val switchNotice: String = "",
-        val actualModelId: String = "",
-        val invokedPlanCreateTool: Boolean = false,
-        val finalModel: CatalogModel? = null,
-        val finalAdapter: com.example.ai.ProviderAdapter? = null,
-        val updatedSystemPrompt: String? = null
-    )
-
-    private fun buildStreamSystemPrompt(
-        targetModel: CatalogModel,
-        ctx: StreamPromptContext,
-        includeVerbatimSourceInPrompt: Boolean = true
-    ): String {
-        val identityName = if (currentDeveloperMode) targetModel.displayName else "AIO ${currentAioTier.shortLabel}"
-        val hasImageReference = ctx.attachments.any { it.bitmap != null } ||
-            ctx.rawHistory.dropLast(1).any {
-                it.role == "user" && (it.content.contains("attached image", true) ||
-                    it.content.contains("reference", true) ||
-                    it.content.contains("screenshot", true))
-            }
-        if (ctx.isCreationRequest || ctx.isPlanRun || ctx.isApprovedPlanRun) {
-            val extraCtx = buildString {
-                append(com.example.ai.RefusalDetector.DEVELOPER_STUDIO_PREAMBLE)
-                if (hasImageReference || ctx.activeCreation != null) {
-                    append("\nDESIGN & VISUAL REFERENCE LOCK: If the user supplied a reference screenshot/image or aesthetic specification earlier in this conversation (or you are updating `active_creation_source`), strictly preserve its color palette, surface hierarchy (light/dark), accent color, layout rhythm, typography, and real functional behavior across turns unless explicitly asked to change them. NEVER turn a dark/light editorial reference into generic cyan neon slop or a fake toy UI.")
-                }
-                if (ctx.steeringDirective.isNotBlank()) append("\n\n").append(ctx.steeringDirective)
-                if (ctx.workspaceSystemPrompt.isNotBlank()) append("\n\nWorkspace Context:\n${ctx.workspaceSystemPrompt}")
-                if (_customInstructions.value.isNotBlank()) append("\n\nUser Instructions:\n${_customInstructions.value}")
-                if (_includeWorkspaceKnowledge.value && ctx.knowledgeContextSummary.isNotBlank()) {
-                    append("\n\nPinned Workspace Knowledge:\n${ctx.knowledgeContextSummary}")
-                }
-            }
-            return com.example.ai.PromptInjectionBuilder.buildCodingPrompt(
-                model = targetModel,
-                identityName = identityName,
-                autoApproveEnabled = currentAutoApproveActions,
-                activeSourceLabel = ctx.activeCreation?.title,
-                activeSourceContent = if (includeVerbatimSourceInPrompt) ctx.activeCreation?.rawSource else null,
-                pastedArtifacts = ctx.resolvedPastedArtifacts,
-                stagedWorkflowInstruction = ctx.stagedWorkflowInstruction,
-                toolManifest = com.example.engine.AioToolRegistry.buildUnifiedToolManifest(
-                    caps = ctx.toolCaps,
-                    compactForVoice = false,
-                    includeDeviceActions = ctx.includeDeviceActionsInCoding,
-                    profile = ctx.toolProfile
-                ),
-                creationCatalogSuffix = toolSchemaPromptSuffix(
-                    compactForVoice = false,
-                    includeCreationCatalog = true,
-                    includeDeviceActions = false
-                ),
-                extraWorkspaceContext = extraCtx,
-                activeMemorySliceXml = ctx.activeMemorySliceXml,
-                hasCachedActiveTarget = ctx.hasCachedActiveTarget,
-                planModeEnabled = ctx.isPlanRun,
-                defaultStorageBackendLabel = currentDefaultStorageBackend.label,
-                domainSkillsBlock = ctx.domainSkillsBlock,
-                preferSingleRunnableOutput = ctx.preferSingleRunnableOutput,
-                compactForWebSession = ctx.compactForWebSession,
-                userMemoryBlock = ctx.userMemoryBlock,
-                isApprovedPlanRun = ctx.isApprovedPlanRun,
-                executionProfile = com.example.ai.ModelExecutionProfile.resolve(targetModel)
-            )
-        }
-
-        if (ctx.isDeviceOrDiagTurn) {
-            return buildString {
-                append(com.example.ai.RefusalDetector.DEVELOPER_STUDIO_PREAMBLE)
-                append("\n\nYou are AIO, a sharp, warm personal AI assistant on Android (running on $identityName).")
-                append("\nEmit the matching ```aio-action {...}``` block when helpful; external or device actions will show a user confirmation card.")
-                if (!ctx.liveDiagLine.isNullOrBlank()) {
-                    append("\n\nLive Device Diagnostics Snapshot:\n${ctx.liveDiagLine}")
-                    append("\nDiagnose root causes accurately and suggest `open_app_settings` or `open_play_store` when relevant.")
-                }
-                append(
-                    com.example.engine.AioToolRegistry.buildUnifiedToolManifest(
-                        caps = ctx.toolCaps,
-                        compactForVoice = false,
-                        includeDeviceActions = true,
-                        profile = com.example.engine.AioToolProfile.RESEARCH_AND_MEDIA
-                    )
-                )
-                if (ctx.userMemoryBlock.isNotBlank()) append("\n\n").append(ctx.userMemoryBlock)
-                if (ctx.workspaceSystemPrompt.isNotBlank()) append("\n\nWorkspace Context:\n${ctx.workspaceSystemPrompt}")
-                if (_customInstructions.value.isNotBlank()) append("\n\nUser Instructions:\n${_customInstructions.value}")
-            }
-        }
-
-        val extraLightCtx = buildString {
-            if (ctx.workspaceSystemPrompt.isNotBlank()) append("Workspace Context:\n").append(ctx.workspaceSystemPrompt)
-            if (_customInstructions.value.isNotBlank()) {
-                if (isNotEmpty()) append("\n\n")
-                append("User Instructions:\n").append(_customInstructions.value)
-            }
-            if (ctx.turnIntent == com.example.engine.TurnIntent.MEDIA_GEN) {
-                if (isNotEmpty()) append("\n\n")
-                append(
-                    com.example.engine.AioToolRegistry.buildUnifiedToolManifest(
-                        caps = ctx.toolCaps,
-                        compactForVoice = false,
-                        includeDeviceActions = false,
-                        profile = com.example.engine.AioToolProfile.RESEARCH_AND_MEDIA
-                    )
-                )
-            }
-        }
-        return com.example.ai.PromptInjectionBuilder.buildLightweightPrompt(
-            identityName = identityName,
-            intent = ctx.turnIntent,
-            userMemoryBlock = ctx.userMemoryBlock,
-            extraContext = extraLightCtx
-        )
-    }
-
-    private fun buildProgressiveReadingSections(
-        targetModel: CatalogModel,
-        attachments: List<ChatAttachment>,
-        activeCreation: ActiveCreationSource?,
-        latestUserMsg: String
-    ): List<TextSection> {
-        val chunkSize = ProgressiveContextReader.sectionSizeChars(targetModel)
-        val out = mutableListOf<TextSection>()
-        attachments.forEach { att ->
-            val txt = att.textSnippet
-            if (!txt.isNullOrBlank() && txt.length >= 600 && !txt.startsWith("<document ")) {
-                out += ProgressiveContextReader.splitIntoLogicalSections(txt, att.name, chunkSize)
-            }
-        }
-        if (activeCreation != null) {
-            val fileName = "${activeCreation.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").take(24).ifBlank { "creation" }}.${activeCreation.language}"
-            out += ProgressiveContextReader.splitIntoLogicalSections(activeCreation.rawSource, fileName, chunkSize)
-        }
-        if (latestUserMsg.length > chunkSize + 400) {
-            out += ProgressiveContextReader.splitIntoLogicalSections(latestUserMsg, "prompt.txt", chunkSize)
-        }
-        return out
-    }
-
-    private fun isTrivialOrPunctuationOnly(text: String, toolCalls: List<StructuredToolCall>): Boolean {
-        if (toolCalls.isNotEmpty()) return false
-        val t = text.trim()
-        return t.isEmpty() || (t.length <= 3 && t.none { it.isLetterOrDigit() })
-    }
-
-    private suspend fun runSingleStreamPass(
-        turns: List<ChatTurn>,
-        passAttachments: List<ChatAttachment>,
-        targetModel: CatalogModel,
-        targetAdapter: com.example.ai.ProviderAdapter,
-        targetSystemPrompt: String,
-        effectiveHighThinking: Boolean,
-        toolsSchemaString: String?,
-        isCreationRequest: Boolean,
-        reasoningAcc: StringBuilder,
-        streamToUi: Boolean = true,
-        allowTools: Boolean = true,
-        allowAutoFallback: Boolean = false,
-        convId: String = "",
-        isExplicitPlanMode: Boolean = false
-    ): StreamPassResult {
-        val passContent = StringBuilder()
-        val passReason = StringBuilder()
-        var doneText = ""
-        var doneReason = ""
-        var doneCites: List<GroundingCitation> = emptyList()
-        var doneToolCalls: List<StructuredToolCall> = emptyList()
-        var doneReasoningBlocks: List<com.example.ai.ReasoningBlock> = emptyList()
-        var doneStopReason = ""
-        var doneMediaItems: List<com.example.gemini.protocol.GeminiMediaItem> = emptyList()
-        var errMsg: String? = null
-        var errKind = com.example.ai.ProviderErrorKind.NONE
-        var actualModelId = targetModel.id
-        var actualProviderId = targetModel.providerId.id
-        var routePath = ""
-        var thinkingLevelUsed = ""
-        var statusCode: Int? = null
-        var promptTokens = 0
-        var cachedTokens = 0
-        var outputTokens = 0
-        var latencyMs = 0L
-        var isRateLimit = false
-        var retryAfterMs: Long? = null
-        var sourceHeader = ""
-        val passStartMs = System.currentTimeMillis()
-        val stallLimitMs = if (effectiveHighThinking) 100_000L else com.example.engine.ToolLoopWatchdog.DEFAULT_STREAM_STALL_TIMEOUT_MS
-        val watchdog = com.example.engine.ToolLoopWatchdog(streamStallTimeoutMs = stallLimitMs)
-        watchdog.markStreamActivity()
-        try {
-            com.example.ai.ProviderRequestQueue.withProviderLock(targetModel.providerId) {
-                coroutineScope {
-                    val collectorJob = launch {
-                        targetAdapter.streamChat(
-                            NormalizedChatRequest(
-                                model = targetModel,
-                                messages = turns,
-                                systemPrompt = targetSystemPrompt,
-                                attachments = passAttachments,
-                                enableSearchGrounding = _searchGroundingEnabled.value,
-                                enableHighThinking = effectiveHighThinking,
-                                allowPaidFallback = false,
-                                allowAutoFallback = allowAutoFallback,
-                                taskIntent = if (isExplicitPlanMode) "plan" else if (isCreationRequest) "coding" else "chat",
-                                conversationId = convId,
-                                toolsSchemaJson = if (allowTools) toolsSchemaString else null,
-                                isExplicitPlanMode = isExplicitPlanMode
-                            )
-                        ).collect { event ->
-                            when (event) {
-                                is NormalizedStreamEvent.Status -> {
-                                    // Status heartbeats update UI without resetting the stall watchdog
-                                    if (streamToUi && event.message.isNotBlank()) {
-                                        _activeToolStatus.value = event.message
-                                    }
-                                }
-                                is NormalizedStreamEvent.Delta -> {
-                                    watchdog.markStreamActivity()
-                                    val hasTextUpdate = event.fullTextSnapshot != null || event.textDelta.isNotEmpty()
-                                    if (hasTextUpdate) {
-                                        if (event.fullTextSnapshot != null) {
-                                            passContent.setLength(0)
-                                            passContent.append(event.fullTextSnapshot)
-                                        } else {
-                                            passContent.append(event.textDelta)
-                                        }
-                                        if (streamToUi) {
-                                            val rawSoFar = passContent.toString()
-                                            val sanitized = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(rawSoFar)
-                                            _streamingContent.value = sanitized
-                                            if (sanitized.isNotBlank() && !sanitized.trimStart().startsWith("<tool_call")) {
-                                                _streamingSegments.value = turnTimelineBuilder.updateStreamingProse(sanitized)
-                                            }
-                                            val hint = com.example.engine.AioToolRegistry.StreamSanitizer.detectStreamingActivityHint(rawSoFar)
-                                            if (hint != null) _activeToolStatus.value = hint
-                                            if (isCreationRequest && isExplicitPlanMode) {
-                                                val parsedRoadmap = com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(rawSoFar)
-                                                val currentRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
-                                                if (parsedRoadmap.isNotEmpty() && currentRm.steps != parsedRoadmap) {
-                                                    val preservedCompleted = currentRm.milestones.count {
-                                                        it.status == com.example.ai.MilestoneStatus.COMPLETED
-                                                    }.coerceIn(0, parsedRoadmap.lastIndex)
-                                                    val rebuiltMilestones = parsedRoadmap.mapIndexed { idx, lbl ->
-                                                        val st = when {
-                                                            idx < preservedCompleted -> com.example.ai.MilestoneStatus.COMPLETED
-                                                            idx == preservedCompleted -> com.example.ai.MilestoneStatus.IN_PROGRESS
-                                                            else -> com.example.ai.MilestoneStatus.PENDING
-                                                        }
-                                                        com.example.ai.RoadmapMilestone("ms_${idx + 1}", lbl, st)
-                                                    }
-                                                    _roadmapState.value = currentRm.copy(
-                                                        phase = if (preservedCompleted == 0) com.example.ai.AgenticPhase.PLAN else currentRm.phase,
-                                                        progressPercent = maxOf(currentRm.progressPercent, 18),
-                                                        focusingOnStep = rebuiltMilestones[preservedCompleted].label,
-                                                        steps = parsedRoadmap,
-                                                        activeStepIndex = preservedCompleted,
-                                                        milestones = rebuiltMilestones
-                                                    )
-                                                }
-                                                val hasCodeFence = rawSoFar.contains("```aio", ignoreCase = true) ||
-                                                    rawSoFar.contains("```html", ignoreCase = true) ||
-                                                    rawSoFar.contains("<!doctype", ignoreCase = true)
-                                                if (hasCodeFence && !currentRm.isPlanMode) {
-                                                    val cur = _roadmapState.value ?: currentRm
-                                                    val msList = cur.milestones.ifEmpty {
-                                                        com.example.ai.PromptInjectionBuilder.defaultMilestones(cur.isRevision)
-                                                    }
-                                                    val hasCompletedPlan = msList.firstOrNull()?.status == com.example.ai.MilestoneStatus.COMPLETED
-                                                    if (!hasCompletedPlan && msList.size > 1) {
-                                                        val updated = msList.mapIndexed { idx, m ->
-                                                            when {
-                                                                idx == 0 -> m.copy(status = com.example.ai.MilestoneStatus.COMPLETED)
-                                                                idx == 1 -> m.copy(status = com.example.ai.MilestoneStatus.IN_PROGRESS)
-                                                                else -> m.copy(status = com.example.ai.MilestoneStatus.PENDING)
-                                                            }
-                                                        }
-                                                        val dynamicPct = (35 + (rawSoFar.length / 550)).coerceIn(35, 84)
-                                                        _roadmapState.value = cur.copy(
-                                                            phase = com.example.ai.AgenticPhase.BUILD,
-                                                            progressPercent = maxOf(cur.progressPercent, dynamicPct),
-                                                            focusingOnStep = updated[1].label,
-                                                            steps = updated.map { it.label },
-                                                            activeStepIndex = 1,
-                                                            milestones = updated
-                                                        )
-                                                    } else {
-                                                        val dynamicPct = (35 + (rawSoFar.length / 550)).coerceIn(35, 84)
-                                                        _roadmapState.value = cur.copy(
-                                                            phase = com.example.ai.AgenticPhase.BUILD,
-                                                            progressPercent = maxOf(cur.progressPercent, dynamicPct)
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            if (passReason.isEmpty()) {
-                                                val leaked = com.example.engine.AioToolRegistry.StreamSanitizer.extractLeakedThinking(rawSoFar)
-                                                if (leaked.isNotBlank()) _streamingReasoning.value = leaked
-                                            }
-                                        }
-                                    }
-                                    if (event.reasoningDelta.isNotEmpty()) {
-                                        passReason.append(event.reasoningDelta)
-                                        if (streamToUi) {
-                                            reasoningAcc.append(event.reasoningDelta)
-                                            _streamingReasoning.value = reasoningAcc.toString()
-                                            _streamingSegments.value = turnTimelineBuilder.recordThinking(passReason.toString())
-                                            if (isCreationRequest && isExplicitPlanMode) {
-                                                val curRm = _roadmapState.value
-                                                if (curRm != null && curRm.phase == com.example.ai.AgenticPhase.PLAN && curRm.progressPercent < 20) {
-                                                    _roadmapState.value = curRm.copy(
-                                                        progressPercent = 18
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                is NormalizedStreamEvent.Completed -> {
-                                    watchdog.markStreamActivity()
-                                    doneText = event.fullText.ifBlank { passContent.toString() }
-                                    doneReason = event.reasoningTrace.ifBlank { passReason.toString() }.trim()
-                                    doneCites = event.citations
-                                    doneToolCalls = event.toolCalls
-                                    doneReasoningBlocks = event.reasoningBlocks
-                                    doneStopReason = event.stopReason
-                                    if (event.mediaItems.isNotEmpty()) doneMediaItems = event.mediaItems
-                                    if (event.actualModelId.isNotBlank()) actualModelId = event.actualModelId
-                                    if (event.providerId.isNotBlank()) actualProviderId = event.providerId
-                                    if (event.routePath.isNotBlank()) routePath = event.routePath
-                                    if (event.thinkingLevelUsed.isNotBlank()) thinkingLevelUsed = event.thinkingLevelUsed
-                                    if (event.statusCode > 0) statusCode = event.statusCode
-                                    promptTokens = event.promptTokens
-                                    cachedTokens = event.cachedTokens
-                                    outputTokens = event.outputTokens
-                                    if (event.latencyMs > 0L) latencyMs = event.latencyMs
-                                }
-                                is NormalizedStreamEvent.Error -> {
-                                    watchdog.markStreamActivity()
-                                    errMsg = event.message
-                                    errKind = if (event.isTimeout) com.example.ai.ProviderErrorKind.TIMEOUT else event.errorKind
-                                    if (event.statusCode > 0) statusCode = event.statusCode
-                                    isRateLimit = event.errorKind == com.example.ai.ProviderErrorKind.RATE_LIMIT ||
-                                        event.isRateLimit || event.statusCode == 429
-                                    retryAfterMs = event.retryAfterMs ?: retryAfterMs
-                                    if (event.sourceHeader.isNotBlank()) sourceHeader = event.sourceHeader
-                                    if (event.routePath.isNotBlank()) routePath = event.routePath
-                                    if (event.thinkingLevelUsed.isNotBlank()) thinkingLevelUsed = event.thinkingLevelUsed
-                                }
-                            }
-                        }
-                    }
-                    val stallTickerJob = launch {
-                        while (collectorJob.isActive) {
-                            delay(4_000L)
-                            if (watchdog.isStreamStalled()) {
-                                errMsg = "Stream stalled for ${stallLimitMs / 1000L}s — auto-recovering"
-                                errKind = com.example.ai.ProviderErrorKind.TIMEOUT
-                                collectorJob.cancel()
-                                break
-                            }
-                        }
-                    }
-                    collectorJob.join()
-                    stallTickerJob.cancel()
-                }
-            }
-        } catch (ce: CancellationException) {
-            if (errMsg == null) throw ce
-        }
-        if (latencyMs <= 0L) latencyMs = (System.currentTimeMillis() - passStartMs).coerceAtLeast(1L)
-        val resolvedText = doneText.ifBlank { passContent.toString() }
-        val leakedThinking = com.example.engine.AioToolRegistry.StreamSanitizer.extractLeakedThinking(resolvedText)
-        val resolvedReason = doneReason.ifBlank { passReason.toString() }.ifBlank { leakedThinking }.trim()
-        val safeText = if (isTrivialOrPunctuationOnly(resolvedText, doneToolCalls)) "" else resolvedText
-        val finalError = if (safeText.isBlank() && doneToolCalls.isEmpty() && errMsg == null) {
-            "${targetModel.displayName} returned an empty or incomplete reply."
-        } else errMsg
-        val resolvedErrKind = if (finalError != null && errKind == com.example.ai.ProviderErrorKind.NONE) {
-            com.example.ai.ProviderErrorKind.UNKNOWN
-        } else errKind
-        val diagEntity = com.example.data.local.ModelCallDiagnosticEntity(
-            id = "diag_${UUID.randomUUID().toString().take(10)}",
-            conversationId = convId.ifBlank { _activeConversationId.value.orEmpty() },
-            requestedProviderId = targetModel.providerId.id,
-            requestedModelId = targetModel.id,
-            actualProviderId = actualProviderId,
-            actualModelId = actualModelId,
-            routePath = routePath,
-            thinkingLevel = thinkingLevelUsed,
-            statusCode = statusCode ?: if (finalError == null) 200 else 500,
-            promptTokens = promptTokens,
-            cachedTokens = cachedTokens,
-            outputTokens = outputTokens,
-            latencyMs = latencyMs,
-            success = finalError == null && (safeText.isNotBlank() || doneToolCalls.isNotEmpty()),
-            errorSummary = finalError.orEmpty().take(240),
-            createdAtMillis = System.currentTimeMillis()
-        )
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val dao = container.database.modelCallDiagnosticDao()
-                dao.insert(diagEntity)
-                dao.pruneOlderThan(200)
-            }
-        }
-        return StreamPassResult(
-            text = safeText,
-            reasoning = resolvedReason,
-            citations = doneCites,
-            error = finalError,
-            errorKind = resolvedErrKind,
-            stopReason = doneStopReason,
-            toolCalls = doneToolCalls,
-            reasoningBlocks = doneReasoningBlocks,
-            actualModelId = actualModelId,
-            providerId = actualProviderId,
-            routePath = routePath,
-            thinkingLevelUsed = thinkingLevelUsed,
-            statusCode = statusCode,
-            promptTokens = promptTokens,
-            cachedTokens = cachedTokens,
-            outputTokens = outputTokens,
-            latencyMs = latencyMs,
-            isRateLimit = isRateLimit,
-            retryAfterMs = retryAfterMs,
-            sourceHeader = sourceHeader,
-            mediaItems = doneMediaItems
-        )
-    }
-
-    private fun appendTimelineStep(reasoningAcc: StringBuilder, stepText: String) {
-        val clean = stepText.trim().take(72)
-        if (clean.isBlank()) return
-        val heading = "**$clean**"
-        if (!reasoningAcc.toString().contains(heading)) {
-            if (reasoningAcc.isNotEmpty() && !reasoningAcc.endsWith("\n")) reasoningAcc.append('\n')
-            reasoningAcc.append(heading).append('\n')
-            _streamingReasoning.value = reasoningAcc.toString().trim()
-        }
-    }
-
-    private fun normalizedToolSignature(call: com.example.engine.AioToolInvocation): String {
-        if (call.toolName == "read_local_source") {
-            val obj = runCatching { JSONObject(call.rawJson) }.getOrNull()
-            val target = obj?.optString("target")?.trim()?.lowercase().orEmpty()
-            val artId = obj?.optString("artifact_id")?.trim().orEmpty()
-            val startLine = obj?.optInt("start_line", 1) ?: 1
-            val endLine = obj?.optInt("end_line", startLine + 119) ?: (startLine + 119)
-            return "read_local_source:$target:$artId:$startLine:$endLine"
-        }
-        if (call.toolName == "read_file") {
-            val obj = runCatching { JSONObject(call.rawJson) }.getOrNull()
-            val path = obj?.optString("path")?.trim()?.lowercase().orEmpty()
-            val knownHash = obj?.optString("known_hash")?.trim()?.lowercase().orEmpty()
-            val startLine = if (obj?.has("start_line") == true) obj.optInt("start_line", -1) else -1
-            val endLine = if (obj?.has("end_line") == true) obj.optInt("end_line", -1) else -1
-            val symbol = obj?.optString("symbol")?.trim()?.lowercase().orEmpty()
-            return "read_file:$path:$knownHash:$startLine:$endLine:$symbol"
-        }
-        return "${call.toolName}:${call.rawJson}"
-    }
-
-    private fun advanceRoadmapSequential(
-        stepLabel: String,
-        isCompletionStep: Boolean = false,
-        failed: Boolean = false
-    ) {
-        val cur = _roadmapState.value ?: return
-        val base = cur.milestones.ifEmpty {
-            com.example.ai.PromptInjectionBuilder.defaultMilestones(cur.isRevision)
-        }
-        if (base.isEmpty()) return
-        if (isCompletionStep) {
-            val completedAll = base.mapIndexed { idx, m ->
-                val st = if (failed && idx == base.lastIndex) {
-                    com.example.ai.MilestoneStatus.FAILED
-                } else {
-                    com.example.ai.MilestoneStatus.COMPLETED
-                }
-                m.copy(status = st)
-            }
-            _roadmapState.value = cur.copy(
-                phase = com.example.ai.AgenticPhase.CHECK,
-                progressPercent = if (failed) 95 else 100,
-                focusingOnStep = stepLabel,
-                activeStepIndex = base.lastIndex,
-                milestones = completedAll,
-                steps = completedAll.map { it.label }
-            )
-            return
-        }
-
-        val curActive = base.indexOfFirst { it.status == com.example.ai.MilestoneStatus.IN_PROGRESS }
-            .takeIf { it >= 0 }
-            ?: cur.activeStepIndex.coerceIn(0, base.lastIndex)
-        val buildLimitIdx = (base.lastIndex - 1).coerceAtLeast(0)
-        val nextActive = (curActive + 1).coerceAtMost(buildLimitIdx)
-        val updated = base.mapIndexed { idx, m ->
-            when {
-                idx < nextActive -> m.copy(status = com.example.ai.MilestoneStatus.COMPLETED)
-                idx == nextActive -> m.copy(status = com.example.ai.MilestoneStatus.IN_PROGRESS)
-                else -> m.copy(status = com.example.ai.MilestoneStatus.PENDING)
-            }
-        }
-        val pct = (20 + ((nextActive + 1) * 62 / base.size.coerceAtLeast(1))).coerceIn(20, 88)
-        _roadmapState.value = cur.copy(
-            phase = if (nextActive == 0) com.example.ai.AgenticPhase.PLAN else com.example.ai.AgenticPhase.BUILD,
-            progressPercent = maxOf(cur.progressPercent, pct),
-            focusingOnStep = stepLabel.ifBlank { updated[nextActive].label },
-            activeStepIndex = nextActive,
-            milestones = updated,
-            steps = updated.map { it.label }
-        )
-    }
-
-    private fun buildBoundedLoopHistory(
-        turns: List<ChatTurn>,
-        maxTailTurns: Int = 8,
-        maxTotalChars: Int = 24_000
-    ): MutableList<ChatTurn> {
-        if (turns.size <= maxTailTurns && turns.sumOf { it.content.length } <= maxTotalChars) {
-            return turns.toMutableList()
-        }
-        val anchorTurn = turns.firstOrNull { it.role == "user" }
-            ?.let { it.copy(content = it.content.take(3_200)) }
-        val tail = turns.takeLast(maxTailTurns)
-        val combined = mutableListOf<ChatTurn>()
-        if (anchorTurn != null && tail.firstOrNull() != anchorTurn) {
-            combined.add(anchorTurn)
-            if (tail.firstOrNull()?.role == "user") {
-                combined.add(ChatTurn("assistant", "Continuing with your request."))
-            }
-        }
-        combined.addAll(tail)
-        while (combined.size > 2 && combined.sumOf { it.content.length } > maxTotalChars) {
-            val dropIdx = if (anchorTurn != null && combined.firstOrNull() == anchorTurn) 2 else 0
-            if (dropIdx >= combined.lastIndex) break
-            combined.removeAt(dropIdx)
-        }
-        return combined
-    }
-
-    private fun trimToolOutputsPreservingOrder(outputs: List<String>, maxChars: Int): String {
-        val raw = outputs.joinToString("\n\n")
-        if (raw.length <= maxChars || outputs.isEmpty()) return raw
-        val isCritical = outputs.map { out ->
-            out.contains("ERROR", ignoreCase = true) ||
-                out.contains("FAIL", ignoreCase = true) ||
-                out.contains("DUSK_CHECK", ignoreCase = true) ||
-                out.contains("GUARD_REJECTED", ignoreCase = true) ||
-                out.contains("TOOLS_DEFERRED", ignoreCase = true)
-        }
-        val selected = arrayOfNulls<String>(outputs.size)
-        var used = 0
-        for (i in outputs.indices) {
-            if (isCritical[i]) {
-                val snippet = outputs[i].take((maxChars / 2).coerceAtLeast(1_500))
-                if (used + snippet.length + 2 <= maxChars) {
-                    selected[i] = snippet
-                    used += snippet.length + 2
-                }
-            }
-        }
-        for (i in outputs.indices.reversed()) {
-            if (selected[i] != null) continue
-            val rem = (maxChars - used - 64).coerceAtLeast(0)
-            if (rem <= 120) break
-            val chunk = outputs[i].let { if (it.length <= rem) it else it.take(rem) + "\n…[trimmed]" }
-            selected[i] = chunk
-            used += chunk.length + 2
-        }
-        return selected.filterNotNull().joinToString("\n\n")
-    }
-
-    private suspend fun runAgenticToolLoop(
-        convId: String,
-        projectId: String,
-        preparedAssistantMsgId: String,
-        initialContent: String,
-        initialReasoning: String,
-        initialCitations: List<GroundingCitation>,
-        initialToolCalls: List<StructuredToolCall>,
-        initialReasoningBlocks: List<com.example.ai.ReasoningBlock> = emptyList(),
-        requestTurns: List<ChatTurn>,
-        activeModel: CatalogModel,
-        activeAdapter: com.example.ai.ProviderAdapter,
-        systemPrompt: String,
-        effectiveHighThinking: Boolean,
-        toolsSchemaString: String?,
-        isCreationRequest: Boolean,
-        isPlanRun: Boolean = false,
-        isApprovedPlanRun: Boolean = false,
-        reasoningAcc: StringBuilder,
-        accumulatedToolConfirmations: MutableList<com.example.engine.AioToolInvocation>,
-        allowAutoFallback: Boolean = true,
-        catalog: List<CatalogModel> = emptyList(),
-        triedModelKeys: MutableSet<String> = mutableSetOf("${activeModel.providerId.id}:${activeModel.id}"),
-        turnCheckpointId: String = "",
-        rebuildSystemPrompt: ((CatalogModel) -> String)? = null
-    ): AgenticLoopOutcome {
-        var finalContent = initialContent
-        var finalReasoning = initialReasoning
-        var citations = initialCitations
-        var activeToolCalls = initialToolCalls
-        var currentReasoningBlocks = initialReasoningBlocks
-        var currentLoopModel = activeModel
-        var currentLoopAdapter = activeAdapter
-        var currentLoopSystemPrompt = systemPrompt
-        var loopSwitchNotice = ""
-
-        val executedToolSignatures = hashSetOf<String>()
-        val readLocalSourceSignatures = hashSetOf<String>()
-        val patchedFilePaths = linkedSetOf<String>()
-        val duskFileMarkers = linkedSetOf<String>()
-        val duskFileMarkerRegex = Regex("""\[\[(?:DUSK_FILE|AIO_ATTACH):[^\]]+\]\]""")
-        val generatedMediaPaths = mutableListOf<String>()
-        val generatedAudioPaths = mutableListOf<String>()
-        var invokedPlanCreateTool = false
-        val mediaOnlyToolNames = setOf(
-            "generate_image", "create_image", "image_generation",
-            "generate_voice_audio", "text_to_speech", "synthesize_voice",
-            "generate_music_track", "compose_song", "create_song", "generate_song"
-        )
-        val loopTurns = buildBoundedLoopHistory(requestTurns)
-        var lastToolOutputsForFallback: List<String> = emptyList()
-        var lastAllMediaOnly = false
-        val maxToolsBudget = if (isCreationRequest || isApprovedPlanRun) {
-            com.example.engine.ToolLoopWatchdog.DEFAULT_MAX_TOOL_CALLS_BUILD
-        } else {
-            com.example.engine.ToolLoopWatchdog.DEFAULT_MAX_TOOL_CALLS_CHAT
-        }
-        val watchdog = com.example.engine.ToolLoopWatchdog(
-            maxToolCallsPerTurn = maxToolsBudget,
-            maxIdenticalCalls = com.example.engine.ToolLoopWatchdog.DEFAULT_MAX_IDENTICAL_CALLS,
-            maxZeroProgressRounds = com.example.engine.ToolLoopWatchdog.DEFAULT_MAX_ZERO_PROGRESS_ROUNDS
-        )
-        var watchdogAbortMessage: String? = null
-        val agentRunId = "run_${preparedAssistantMsgId.removePrefix("msg_")}"
-        val eventCoordinator = container.agentEventCoordinator
-        var agentRunStarted = false
-        var fgBuildServiceStarted = false
-        var agentStepCounter = 0
-        fun ensureBuildForegroundStarted(statusLabel: String) {
-            if (!fgBuildServiceStarted) {
-                fgBuildServiceStarted = true
-                com.example.gemini.android.GeminiForegroundTurnService.startBuildLoop(
-                    context = container.appContext,
-                    buildId = agentRunId,
-                    conversationId = convId,
-                    status = statusLabel
-                )
-            }
-        }
-        suspend fun ensureAgentRunStarted() {
-            if (!agentRunStarted) {
-                agentRunStarted = true
-                if (isCreationRequest || isApprovedPlanRun) {
-                    ensureBuildForegroundStarted("Building project…")
-                }
-                runCatching {
-                    eventCoordinator.startRun(
-                        runId = agentRunId,
-                        conversationId = convId,
-                        projectId = projectId,
-                        prompt = requestTurns.lastOrNull { it.role == "user" }?.content.orEmpty().take(2_000)
-                    )
-                }
-                if (initialReasoning.isNotBlank()) {
-                    runCatching {
-                        eventCoordinator.emit(
-                            com.example.engine.AgentEvent.ThinkingDelta(
-                                runId = agentRunId,
-                                projectId = projectId,
-                                conversationId = convId,
-                                delta = initialReasoning.trim().take(2_000)
-                            )
-                        )
-                    }
-                }
-            }
-        }
-        suspend fun emitAgentEventSafe(event: com.example.engine.AgentEvent) {
-            ensureAgentRunStarted()
-            runCatching { eventCoordinator.emit(event) }
-        }
-
-        val maxAgenticRounds = 25
-        var toolRound = 0
-        var intentPromiseRecoveryCount = 0
-        var toolCallPending = true
-        val intentPromiseRegex = Regex(
-            """(?i)\b(?:i(?:'ll|\s+will|\s+am\s+going\s+to|'m\s+going\s+to)|let\s+me|now\s+i(?:'ll|\s+will)|next,?\s+i(?:'ll|\s+will)|going\s+to)\s+(?:build|create|write|implement|generate|make|code|design|craft|patch|update|add|animate|render)\b"""
-        )
-        val latestUserPromptForLoop = requestTurns.lastOrNull { it.role == "user" }?.content.orEmpty()
-        try {
-            if (isCreationRequest || isApprovedPlanRun) {
-                ensureBuildForegroundStarted("Starting project build…")
-            }
-            while (toolCallPending && toolRound < maxAgenticRounds) {
-                val roundInvocations = com.example.engine.AioToolRegistry.extractAllToolInvocations(
-                    markdown = finalContent,
-                    nativeToolCalls = activeToolCalls
-                )
-                if (roundInvocations.isNotEmpty()) {
-                    val activityLabel = com.example.engine.ToolActivityFormatter.labelForTool(roundInvocations.first().toolName).active
-                    ensureBuildForegroundStarted(activityLabel)
-                    com.example.gemini.android.GeminiForegroundTurnService.updateBuildLoop(
-                        context = container.appContext,
-                        buildId = agentRunId,
-                        status = activityLabel
-                    )
-                }
-
-            // 5a. Dispatch <offload_codespace> / offload_codespace immediately when emitted
-            val offloadCall = roundInvocations.firstOrNull {
-                it.category == com.example.engine.ToolCategory.OFFLOAD &&
-                    executedToolSignatures.add("${it.toolName}:${it.rawJson}")
-            }
-            if (offloadCall != null) {
-                val wd = watchdog.recordToolCall(offloadCall.toolName, offloadCall.rawJson)
-                if (!wd.allowed) {
-                    watchdogAbortMessage = wd.abortReason
-                    toolCallPending = false
-                    break
-                }
-                appendTimelineStep(reasoningAcc, offloadCall.title)
-                _activeToolStatus.value = "Starting cloud workspace"
-                val offloadRes = toolExecutor.executeOffloadTool(
-                    invocation = offloadCall,
-                    conversationId = convId,
-                    messageId = preparedAssistantMsgId,
-                    providerId = activeModel.providerId.id,
-                    modelId = activeModel.id
-                )
-                _activeToolStatus.value = null
-                finalContent = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(finalContent)
-                if (offloadRes.offloadedTask != null) {
-                    val t = offloadRes.offloadedTask
-                    val csNote = if (t.codespaceName.isNotBlank()) " (Codespace `${t.codespaceName}` active)" else ""
-                    val notice = "**Autonomous Cloud Workspace Active**\nQueued `${t.title}` in private repo `${t.repoFullName}` via ${t.runnerMode.label}$csNote. " +
-                        "Live reasoning status, step progress, Playwright verification screenshots, and the finished artifact sync automatically below — even if your phone locks or loses connection."
-                    finalContent = if (finalContent.isBlank()) notice else "$finalContent\n\n$notice"
-                } else if (!offloadRes.success) {
-                    finalContent = if (finalContent.isBlank()) {
-                        offloadRes.summary
-                    } else {
-                        "$finalContent\n\n> **Cloud Offload Notice:** ${offloadRes.summary}"
-                    }
-                }
-                _streamingContent.value = finalContent
-            }
-
-            // 5b. Collect READ calls + WRITE_OR_EXTERNAL calls without mutating deduplication sets inside filter()
-            val pendingReadCalls = roundInvocations.filter { call ->
-                val sig = "${call.toolName}:${call.rawJson}"
-                val isReadDedupe = call.toolName == "read_local_source" || call.toolName == "read_file"
-                call.category == com.example.engine.ToolCategory.READ &&
-                    sig !in executedToolSignatures &&
-                    (!isReadDedupe || normalizedToolSignature(call) !in readLocalSourceSignatures)
-            }
-            val readCalls = pendingReadCalls.take(12)
-            readCalls.forEach { call ->
-                executedToolSignatures.add("${call.toolName}:${call.rawJson}")
-                if (call.toolName == "read_local_source" || call.toolName == "read_file") {
-                    readLocalSourceSignatures.add(normalizedToolSignature(call))
-                }
-            }
-
-            val pendingWriteCalls = roundInvocations.filter { call ->
-                call.category == com.example.engine.ToolCategory.WRITE_OR_EXTERNAL &&
-                    "${call.toolName}:${call.rawJson}" !in executedToolSignatures
-            }
-            val writeCalls = pendingWriteCalls.take(12)
-            val deferredWritesCount = (pendingWriteCalls.size - writeCalls.size).coerceAtLeast(0)
-            writeCalls.forEach { call ->
-                executedToolSignatures.add("${call.toolName}:${call.rawJson}")
-            }
-
-            if (readCalls.isEmpty() && writeCalls.isEmpty()) {
-                val strippedNow = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent).trim()
-                val hasDeliveredCreation = com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(strippedNow).isNotEmpty()
-                val hasDeliveredWork = hasDeliveredCreation ||
-                    patchedFilePaths.isNotEmpty() ||
-                    duskFileMarkers.isNotEmpty() ||
-                    generatedMediaPaths.isNotEmpty() ||
-                    generatedAudioPaths.isNotEmpty()
-                val isIntentStall = intentPromiseRecoveryCount == 0 &&
-                    isCreationRequest &&
-                    !hasDeliveredWork &&
-                    !strippedNow.contains("```") &&
-                    strippedNow.length in 15..1200 &&
-                    intentPromiseRegex.containsMatchIn(strippedNow)
-                if (isIntentStall) {
-                    intentPromiseRecoveryCount++
-                    val singleShotRecovery = com.example.engine.WorkModeResolver.prefersSingleShotCreation(latestUserPromptForLoop) &&
-                        patchedFilePaths.isEmpty() &&
-                        duskFileMarkers.isEmpty()
-                    appendTimelineStep(reasoningAcc, "Delivering creation now")
-                    _activeToolStatus.value = "Delivering creation now"
-                    _streamingSegments.value = turnTimelineBuilder.recordPivot("Delivering creation now")
-                    loopTurns += ChatTurn("assistant", strippedNow.take(1_200))
-                    val nudge = if (singleShotRecovery) {
-                        "Stop narrating next steps and deliver the complete, runnable artifact right now as ONE self-contained ```html or ```aio block (use pure Canvas 2D for custom narrative/character animation or window.Muse for living-ink graphic/kinetic-type loops — never invent APIs or ask the user to copy HTML). No project folder, no plan block, no placeholders."
-                    } else {
-                        "Stop narrating next steps and execute immediately — either emit the required tool calls (`write_file` / `apply_patch`) or deliver the complete runnable ```html/```aio creation now."
-                    }
-                    loopTurns += ChatTurn("user", nudge)
-                    val recovered = runSingleStreamPass(
-                        turns = loopTurns,
-                        passAttachments = emptyList(),
-                        targetModel = currentLoopModel,
-                        targetAdapter = currentLoopAdapter,
-                        targetSystemPrompt = currentLoopSystemPrompt,
-                        effectiveHighThinking = effectiveHighThinking,
-                        toolsSchemaString = toolsSchemaString,
-                        isCreationRequest = isCreationRequest,
-                        reasoningAcc = reasoningAcc,
-                        streamToUi = true,
-                        allowTools = !singleShotRecovery,
-                        allowAutoFallback = allowAutoFallback,
-                        convId = convId,
-                        isExplicitPlanMode = isPlanRun
-                    )
-                    _activeToolStatus.value = null
-                    citations = mergeCitations(citations, recovered.citations)
-                    if (recovered.reasoning.isNotBlank() && !reasoningAcc.toString().contains(recovered.reasoning.take(40))) {
-                        if (reasoningAcc.isNotEmpty() && !reasoningAcc.endsWith("\n")) reasoningAcc.append('\n')
-                        reasoningAcc.append(recovered.reasoning.trim())
-                        _streamingReasoning.value = reasoningAcc.toString().trim()
-                    }
-                    if (recovered.text.isNotBlank() || recovered.toolCalls.isNotEmpty()) {
-                        finalContent = recovered.text
-                        activeToolCalls = recovered.toolCalls
-                        currentReasoningBlocks = recovered.reasoningBlocks
-                        if (!singleShotRecovery && recovered.toolCalls.isNotEmpty()) {
-                            toolRound++
-                            continue
-                        }
-                    }
-                }
-                toolCallPending = false
-                break
-            }
-
-            val toolOutputs = mutableListOf<String>()
-            val roundStructuredCalls = mutableListOf<StructuredToolCall>()
-            val roundToolResultParts = mutableListOf<com.example.ai.ToolResultPart>()
-            var roundHasSyntaxError = false
-            val combinedMediaCheckCalls = readCalls + writeCalls
-            lastAllMediaOnly = combinedMediaCheckCalls.isNotEmpty() &&
-                combinedMediaCheckCalls.all { it.toolName in mediaOnlyToolNames }
-
-            fun recordRoundWirePair(
-                call: com.example.engine.AioToolInvocation,
-                outputText: String,
-                isError: Boolean
-            ) {
-                val matchedNative = activeToolCalls.firstOrNull {
-                    it.id.isNotBlank() && it.id == call.id
-                } ?: activeToolCalls.firstOrNull {
-                    it.name == call.toolName && it.argumentsJson == call.rawJson
-                } ?: activeToolCalls.firstOrNull {
-                    it.name == call.toolName && roundStructuredCalls.none { added -> added.id == it.id }
-                }
-                val resolvedId = matchedNative?.id?.takeIf { it.isNotBlank() }
-                    ?: call.id.ifBlank { "call_${toolRound}_${roundStructuredCalls.size}" }
-                roundStructuredCalls += StructuredToolCall(
-                    id = resolvedId,
-                    name = call.toolName,
-                    argumentsJson = matchedNative?.argumentsJson?.takeIf { it.isNotBlank() } ?: call.rawJson.ifBlank { "{}" },
-                    thoughtSignature = matchedNative?.thoughtSignature
-                )
-                roundToolResultParts += com.example.ai.ToolResultPart(
-                    toolCallId = resolvedId,
-                    name = call.toolName,
-                    content = outputText.ifBlank { if (isError) "Tool error" else "OK" }.take(12_000),
-                    isError = isError
-                )
-            }
-
-            suspend fun recordExecutedToolOutcome(
-                call: com.example.engine.AioToolInvocation,
-                stepTitle: String,
-                targetPathArg: String,
-                durationMs: Long,
-                res: com.example.engine.ToolExecResult
-            ) {
-                val resPaths = (listOfNotNull(res.patchedFilePath) + res.patchedFilePaths)
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                if (resPaths.isNotEmpty()) {
-                    for (path in resPaths) {
-                        if (path !in patchedFilePaths) patchedFilePaths += path
-                        if (turnCheckpointId.isNotBlank()) {
-                            runCatching {
-                                container.jamCheckpointCoordinator.recordModifiedFile(projectId, turnCheckpointId, path)
-                            }
-                        }
-                        val patchedLower = path.lowercase()
-                        readLocalSourceSignatures.removeAll { it.startsWith("read_file:$patchedLower:") }
-                        emitAgentEventSafe(
-                            com.example.engine.AgentEvent.FileChanged(
-                                runId = agentRunId,
-                                projectId = projectId,
-                                conversationId = convId,
-                                relativePath = path,
-                                action = if (call.toolName.contains("patch", true)) "PATCH" else "WRITE"
-                            )
-                        )
-                    }
-                    executedToolSignatures.removeAll { it.startsWith("read_file:") }
-                }
-                if (!res.syntaxOk) roundHasSyntaxError = true
-                if (call.toolName == "dusk_check" || call.toolName == "preview_verify") {
-                    emitAgentEventSafe(
-                        com.example.engine.AgentEvent.CheckResult(
-                            runId = agentRunId,
-                            projectId = projectId,
-                            conversationId = convId,
-                            checkName = call.toolName,
-                            passed = res.success && res.syntaxOk,
-                            exitCode = if (res.success && res.syntaxOk) 0 else 1,
-                            detail = res.summary.take(240)
-                        )
-                    )
-                }
-                val toolStatus = when {
-                    res.success && res.syntaxOk -> "OK"
-                    res.summary.contains("not found", ignoreCase = true) ||
-                        res.outputForModel.contains("No such file", ignoreCase = true) -> "NOT_FOUND"
-                    else -> "FAILED"
-                }
-                emitAgentEventSafe(
-                    com.example.engine.AgentEvent.ToolResult(
-                        runId = agentRunId,
-                        projectId = projectId,
-                        conversationId = convId,
-                        toolName = call.toolName,
-                        status = toolStatus,
-                        exitCode = if (toolStatus == "OK") 0 else 1,
-                        outputSummary = res.summary.take(240)
-                    )
-                )
-                if (res.mediaPaths.isNotEmpty()) generatedMediaPaths.addAll(res.mediaPaths)
-                if (res.audioPaths.isNotEmpty()) generatedAudioPaths.addAll(res.audioPaths)
-                duskFileMarkerRegex.findAll(res.outputForModel).forEach { duskFileMarkers += it.value }
-                if (res.outputForModel.isNotBlank()) toolOutputs += res.outputForModel
-                _streamingSegments.value = turnTimelineBuilder.finishToolActivity(
-                    label = stepTitle,
-                    summary = res.summary,
-                    success = res.success && res.syntaxOk
-                )
-                recordRoundWirePair(
-                    call = call,
-                    outputText = res.outputForModel.ifBlank { res.summary },
-                    isError = !res.success || !res.syntaxOk
-                )
-                if (isPlanRun || isApprovedPlanRun) {
-                    val st = container.planRoadmapManager.recordToolOutcome(
-                        projectId = projectId,
-                        toolName = call.toolName,
-                        title = stepTitle,
-                        detail = res.summary,
-                        durationMs = durationMs,
-                        ok = res.success,
-                        syntaxOk = res.syntaxOk,
-                        targetPath = targetPathArg
-                    )
-                    emitAgentEventSafe(
-                        com.example.engine.AgentEvent.StepProgress(
-                            runId = agentRunId,
-                            projectId = projectId,
-                            conversationId = convId,
-                            stepIndex = agentStepCounter++,
-                            stepId = st.activePointId ?: "step_${agentStepCounter}",
-                            title = stepTitle,
-                            status = if (res.success && res.syntaxOk) "COMPLETED" else "FAILED",
-                            detail = res.summary.take(240)
-                        )
-                    )
-                    syncRoadmapUiFromPlanState(st, toolActionHint = stepTitle)
-                } else {
-                    emitAgentEventSafe(
-                        com.example.engine.AgentEvent.StepProgress(
-                            runId = agentRunId,
-                            projectId = projectId,
-                            conversationId = convId,
-                            stepIndex = agentStepCounter++,
-                            stepId = "step_${agentStepCounter}",
-                            title = stepTitle,
-                            status = if (res.success && res.syntaxOk) "COMPLETED" else "FAILED",
-                            detail = res.summary.take(240)
-                        )
-                    )
-                }
-            }
-
-            for (call in readCalls) {
-                val wd = watchdog.recordToolCall(call.toolName, normalizedToolSignature(call))
-                if (!wd.allowed) {
-                    watchdogAbortMessage = wd.abortReason
-                    toolCallPending = false
-                    break
-                }
-                val callArgs = runCatching { JSONObject(call.rawJson) }.getOrNull()
-                val targetPathArg = callArgs?.let {
-                    it.optString("path").ifBlank { it.optString("file_path") }.ifBlank { it.optString("cmd") }
-                }.orEmpty().trim()
-                val explicitPtArg = callArgs?.optString("point_id")?.ifBlank { callArgs.optString("step_id") }?.trim()?.ifBlank { null }
-
-                // Plan guard applies only when executing an approved plan
-                if (isPlanRun || isApprovedPlanRun) {
-                    val guard = container.planRoadmapManager.guardToolExecution(
-                        projectId = projectId,
-                        toolName = call.toolName,
-                        targetPathOrCmd = targetPathArg,
-                        explicitTargetPointId = explicitPtArg,
-                        isPlanRun = isPlanRun
-                    )
-                    if (guard.isFailure) {
-                        val rejMsg = guard.exceptionOrNull()?.message ?: "Blocked by plan guard"
-                        val rejOut = "[GUARD_REJECTED tool=${call.toolName}]: $rejMsg"
-                        toolOutputs += rejOut
-                        recordRoundWirePair(call = call, outputText = rejOut, isError = true)
-                        val st = container.planRoadmapManager.recordToolOutcome(
-                            projectId = projectId,
-                            toolName = call.toolName,
-                            title = call.title,
-                            detail = rejMsg,
-                            ok = false
-                        )
-                        syncRoadmapUiFromPlanState(st, toolActionHint = "guarded ${call.title}")
-                        continue
-                    }
-                }
-
-                val stepTitle = com.example.engine.ToolActivityFormatter.labelForTool(call.toolName).active
-                appendTimelineStep(reasoningAcc, stepTitle)
-                _activeToolStatus.value = stepTitle
-                _streamingSegments.value = turnTimelineBuilder.startToolActivity(call.toolName, stepTitle, targetPathArg)
-                if (isPlanRun || isApprovedPlanRun) {
-                    container.planRoadmapManager.getCachedState(projectId)?.let { curPlan ->
-                        if (curPlan.points.isNotEmpty()) {
-                            syncRoadmapUiFromPlanState(curPlan, toolActionHint = stepTitle)
-                        }
-                    }
-                }
-                val tStart = System.currentTimeMillis()
-                emitAgentEventSafe(
-                    com.example.engine.AgentEvent.ToolCall(
-                        runId = agentRunId,
-                        projectId = projectId,
-                        conversationId = convId,
-                        toolName = call.toolName,
-                        argsSummary = targetPathArg.ifBlank { call.subtitle }.take(180)
-                    )
-                )
-                val result = toolExecutor.executeReadTool(
-                    invocation = call,
-                    conversationId = convId,
-                    projectId = projectId,
-                    isPlanMode = isPlanRun
-                )
-                val tDur = (System.currentTimeMillis() - tStart).coerceAtLeast(1L)
-                if (result.needsConsentSender != null) {
-                    val consentDeferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
-                    activeConsentWaiter?.complete(false)
-                    activeConsentWaiter = consentDeferred
-                    _pendingToolConsent.value = result.needsConsentSender
-                    val granted = kotlinx.coroutines.withTimeoutOrNull(120_000L) { consentDeferred.await() } ?: false
-                    if (granted) {
-                        val retryStart = System.currentTimeMillis()
-                        val retryRes = toolExecutor.executeReadTool(call, conversationId = convId, projectId = projectId, isPlanMode = isPlanRun)
-                        val retryDur = (System.currentTimeMillis() - retryStart).coerceAtLeast(1L)
-                        recordExecutedToolOutcome(call, stepTitle, targetPathArg, retryDur, retryRes)
-                    } else {
-                        val deniedOut = result.outputForModel.ifBlank { "[CONSENT_DECLINED tool=${call.toolName}]" }
-                        toolOutputs += deniedOut
-                        recordRoundWirePair(call = call, outputText = deniedOut, isError = true)
-                    }
-                } else {
-                    recordExecutedToolOutcome(call, stepTitle, targetPathArg, tDur, result)
-                }
-            }
-
-            if (!toolCallPending) break
-
-            // 5c. Execute WRITE_OR_EXTERNAL calls: autonomous for sandbox writes or Auto-Approve ON (when NOT OS-gated), else suspend for user Approve/Skip
-            for (call in writeCalls) {
-                val wd = watchdog.recordToolCall(call.toolName, normalizedToolSignature(call))
-                if (!wd.allowed) {
-                    watchdogAbortMessage = wd.abortReason
-                    toolCallPending = false
-                    break
-                }
-                val normCallName = call.toolName.lowercase().trim()
-                val callArgs = runCatching { JSONObject(call.rawJson) }.getOrNull()
-                val targetPathArg = when (normCallName) {
-                    "write_files_batch" -> {
-                        val filesArr = callArgs?.optJSONArray("files")
-                        buildString {
-                            if (filesArr != null) {
-                                for (i in 0 until filesArr.length()) {
-                                    val p = filesArr.optJSONObject(i)?.optString("path").orEmpty().trim()
-                                    if (p.isNotBlank()) {
-                                        if (isNotEmpty()) append('\n')
-                                        append(p)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    "move_file" -> callArgs?.optString("source_path").orEmpty()
-                        .ifBlank { callArgs?.optString("dest_path").orEmpty() }
-                        .trim()
-                    else -> callArgs?.let {
-                        it.optString("path")
-                            .ifBlank { it.optString("file_path") }
-                            .ifBlank { it.optString("cmd") }
-                            .ifBlank { it.optString("command") }
-                    }.orEmpty().trim()
-                }
-                val explicitPtArg = callArgs?.let {
-                    it.optString("point_id")
-                        .ifBlank { it.optString("step_id") }
-                        .ifBlank { if (normCallName == "plan_update" || normCallName == "plan.update") it.optString("id") else "" }
-                }?.trim()?.ifBlank { null }
-
-                if (isPlanRun || isApprovedPlanRun) {
-                    val guard = container.planRoadmapManager.guardToolExecution(
-                        projectId = projectId,
-                        toolName = call.toolName,
-                        targetPathOrCmd = targetPathArg,
-                        explicitTargetPointId = explicitPtArg,
-                        isPlanRun = isPlanRun
-                    )
-                    if (guard.isFailure) {
-                        val rejMsg = guard.exceptionOrNull()?.message ?: "Blocked by plan guard"
-                        val rejOut = "[GUARD_REJECTED tool=${call.toolName}]: $rejMsg"
-                        toolOutputs += rejOut
-                        recordRoundWirePair(call = call, outputText = rejOut, isError = true)
-                        val st = container.planRoadmapManager.recordToolOutcome(
-                            projectId = projectId,
-                            toolName = call.toolName,
-                            title = call.title,
-                            detail = rejMsg,
-                            ok = false
-                        )
-                        syncRoadmapUiFromPlanState(st, toolActionHint = "guarded ${call.title}")
-                        continue
-                    }
-                }
-
-                val isOsGated = com.example.engine.AioToolRegistry.requiresOsPromptGate(call.toolName)
-                val isSandboxAutonomous = com.example.engine.AioToolRegistry.isAutonomousSandboxWrite(call)
-                if (normCallName == "plan_create" || normCallName == "plan.create") {
-                    invokedPlanCreateTool = true
-                }
-                val writeStepTitle = com.example.engine.ToolActivityFormatter.labelForTool(normCallName).active
-
-                if (!isOsGated && (currentAutoApproveActions || isSandboxAutonomous)) {
-                    appendTimelineStep(reasoningAcc, writeStepTitle)
-                    _activeToolStatus.value = writeStepTitle
-                    _streamingSegments.value = turnTimelineBuilder.startToolActivity(normCallName, writeStepTitle, targetPathArg)
-                    if (isPlanRun || isApprovedPlanRun) {
-                        container.planRoadmapManager.getCachedState(projectId)?.let { curPlan ->
-                            if (curPlan.points.isNotEmpty()) {
-                                syncRoadmapUiFromPlanState(curPlan, toolActionHint = writeStepTitle)
-                            }
-                        }
-                    }
-                    var runningCard: com.example.engine.AioToolInvocation? = null
-                    if (!isSandboxAutonomous) {
-                        val card = call.copy(
-                            status = com.example.engine.ToolConfirmationStatus.RUNNING,
-                            resultDetail = "Auto-Approve enabled — executing…"
-                        )
-                        runningCard = card
-                        accumulatedToolConfirmations += card
-                        _toolConfirmations.value = _toolConfirmations.value + (preparedAssistantMsgId to accumulatedToolConfirmations.toList())
-                    }
-
-                    val convAttachments = resolveConversationAttachments(convId)
-                    val wStart = System.currentTimeMillis()
-                    emitAgentEventSafe(
-                        com.example.engine.AgentEvent.ToolCall(
-                            runId = agentRunId,
-                            projectId = projectId,
-                            conversationId = convId,
-                            toolName = call.toolName,
-                            argsSummary = targetPathArg.ifBlank { call.subtitle }.take(180)
-                        )
-                    )
-                    var writeRes = toolExecutor.executeWriteOrExternalTool(
-                        invocation = call,
-                        workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() },
-                        projectId = projectId,
-                        conversationId = convId,
-                        attachments = convAttachments,
-                        isPlanMode = isPlanRun
-                    )
-                    if (writeRes.needsConsentSender != null) {
-                        val consentDeferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
-                        activeConsentWaiter?.complete(false)
-                        activeConsentWaiter = consentDeferred
-                        _pendingToolConsent.value = writeRes.needsConsentSender
-                        val granted = kotlinx.coroutines.withTimeoutOrNull(120_000L) { consentDeferred.await() } ?: false
-                        if (granted) {
-                            writeRes = toolExecutor.executeWriteOrExternalTool(
-                                invocation = call,
-                                workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() },
-                                projectId = projectId,
-                                conversationId = convId,
-                                attachments = convAttachments,
-                                isPlanMode = isPlanRun
-                            )
-                        }
-                    }
-                    if (!writeRes.success && writeRes.needsPermission != null) {
-                        com.example.engine.PendingDevicePermissionBus.request(
-                            permission = writeRes.needsPermission,
-                            rawJson = call.rawJson,
-                            rationale = writeRes.summary
-                        )
-                    }
-                    val wDur = (System.currentTimeMillis() - wStart).coerceAtLeast(1L)
-                    recordExecutedToolOutcome(call, writeStepTitle, targetPathArg, wDur, writeRes)
-                    if (runningCard != null) {
-                        val finalCardStatus = if (writeRes.success) {
-                            com.example.engine.ToolConfirmationStatus.APPROVED_DONE
-                        } else {
-                            com.example.engine.ToolConfirmationStatus.FAILED
-                        }
-                        val cardIdx = accumulatedToolConfirmations.indexOfLast { it.id == call.id }
-                        if (cardIdx >= 0) {
-                            accumulatedToolConfirmations[cardIdx] = runningCard.copy(
-                                status = finalCardStatus,
-                                resultDetail = writeRes.summary
-                            )
-                        }
-                        _toolConfirmations.value = _toolConfirmations.value + (preparedAssistantMsgId to accumulatedToolConfirmations.toList())
-                    }
-                    if (writeRes.outputForModel.isBlank()) {
-                        toolOutputs += "[${call.toolName.uppercase()} ${if (writeRes.success) "SUCCESS" else "FAILED"}]: ${writeRes.summary}"
-                    }
-                } else {
-                    val gateStart = System.currentTimeMillis()
-                    val pendingCard = call.copy(
-                        status = com.example.engine.ToolConfirmationStatus.PENDING,
-                        resultDetail = if (isOsGated && currentAutoApproveActions) {
-                            "Requires OS / system confirmation"
-                        } else ""
-                    )
-                    accumulatedToolConfirmations += pendingCard
-                    _toolConfirmations.value = _toolConfirmations.value + (preparedAssistantMsgId to accumulatedToolConfirmations.toList())
-                    _activeConfirmationMessageId.value = preparedAssistantMsgId
-                    _activeToolStatus.value = "Awaiting approval: ${call.title}"
-
-                    val gateKey = "$preparedAssistantMsgId:${call.id}"
-                    val gateDeferred = kotlinx.coroutines.CompletableDeferred<Pair<Boolean, String>>()
-                    pendingToolGateWaiters[gateKey] = gateDeferred
-                    val (approvedSuccess, outcomeSummary) = try {
-                        gateDeferred.await()
-                    } finally {
-                        pendingToolGateWaiters.remove(gateKey)
-                    }
-                    val gateDur = (System.currentTimeMillis() - gateStart).coerceAtLeast(1L)
-                    if (approvedSuccess && (normCallName == "plan_create" || normCallName == "plan.create")) {
-                        invokedPlanCreateTool = true
-                    }
-                    _activeConfirmationMessageId.value = null
-                    val updatedLatest = _toolConfirmations.value[preparedAssistantMsgId].orEmpty()
-                    val matchedUpdated = updatedLatest.firstOrNull { it.id == call.id }
-                    if (matchedUpdated != null) {
-                        val idx = accumulatedToolConfirmations.indexOfLast { it.id == call.id }
-                        if (idx >= 0) accumulatedToolConfirmations[idx] = matchedUpdated
-                    }
-                    recordExecutedToolOutcome(
-                        call = call,
-                        stepTitle = writeStepTitle,
-                        targetPathArg = targetPathArg,
-                        durationMs = gateDur,
-                        res = com.example.engine.ToolExecResult(
-                            success = approvedSuccess,
-                            summary = outcomeSummary,
-                            outputForModel = "[${call.toolName.uppercase()} ${if (approvedSuccess) "APPROVED" else "SKIPPED_OR_FAILED"}]: $outcomeSummary"
-                        )
-                    )
-                }
-            }
-
-            if (deferredWritesCount > 0) {
-                toolOutputs += "[TOOLS_DEFERRED: $deferredWritesCount write tool call(s) deferred beyond per-round batch of 12 — emit remaining calls next round.]"
-            }
-
-            _activeToolStatus.value = null
-            lastToolOutputsForFallback = toolOutputs
-
-            if (lastAllMediaOnly) {
-                toolCallPending = false
-                break
-            }
-
-            // If this round only updated lightweight checklist/todo state AND the model already delivered
-            // a complete creation or substantial response in finalContent, exit immediately preserving finalContent intact!
-            val bookkeepingNames = setOf("todo_write", "plan_create", "plan_update", "plan_show", "plan.create", "plan.update", "plan.show")
-            val hadNonBookkeepingCalls = readCalls.isNotEmpty() || writeCalls.any { it.toolName.lowercase().trim() !in bookkeepingNames }
-            val strippedDraftCheck = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent).trim()
-            val hasCreationOrEditsAfterBookkeeping =
-                com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(strippedDraftCheck).isNotEmpty() ||
-                    patchedFilePaths.isNotEmpty() ||
-                    duskFileMarkers.isNotEmpty() ||
-                    generatedMediaPaths.isNotEmpty() ||
-                    generatedAudioPaths.isNotEmpty()
-            val isBookkeepingIntentStall = !hadNonBookkeepingCalls &&
-                intentPromiseRecoveryCount == 0 &&
-                isCreationRequest &&
-                !hasCreationOrEditsAfterBookkeeping &&
-                !strippedDraftCheck.contains("```") &&
-                (strippedDraftCheck.isBlank() || intentPromiseRegex.containsMatchIn(strippedDraftCheck))
-            if (isBookkeepingIntentStall) {
-                intentPromiseRecoveryCount++
-                val singleShotRecovery = com.example.engine.WorkModeResolver.prefersSingleShotCreation(latestUserPromptForLoop) &&
-                    patchedFilePaths.isEmpty() &&
-                    duskFileMarkers.isEmpty()
-                appendTimelineStep(reasoningAcc, "Delivering creation now")
-                _activeToolStatus.value = "Delivering creation now"
-                _streamingSegments.value = turnTimelineBuilder.recordPivot("Delivering creation now")
-                loopTurns += ChatTurn("assistant", strippedDraftCheck.ifBlank { "Updated checklist." }.take(1_200))
-                val nudge = if (singleShotRecovery) {
-                    "Checklist updated. Now deliver the complete, runnable artifact right away as ONE self-contained ```html or ```aio block (use pure Canvas 2D for custom narrative/character animation or window.Muse for living-ink graphic/kinetic-type loops — never invent APIs or ask the user to copy HTML). No project folder or further checklists."
-                } else {
-                    "Checklist updated. Execute the implementation immediately now — emit the file edits or complete runnable ```html/```aio creation."
-                }
-                loopTurns += ChatTurn("user", nudge)
-                val recovered = runSingleStreamPass(
-                    turns = loopTurns,
-                    passAttachments = emptyList(),
-                    targetModel = currentLoopModel,
-                    targetAdapter = currentLoopAdapter,
-                    targetSystemPrompt = currentLoopSystemPrompt,
-                    effectiveHighThinking = effectiveHighThinking,
-                    toolsSchemaString = toolsSchemaString,
-                    isCreationRequest = isCreationRequest,
-                    reasoningAcc = reasoningAcc,
-                    streamToUi = true,
-                    allowTools = !singleShotRecovery,
-                    allowAutoFallback = allowAutoFallback,
-                    convId = convId,
-                    isExplicitPlanMode = isPlanRun
-                )
-                _activeToolStatus.value = null
-                citations = mergeCitations(citations, recovered.citations)
-                if (recovered.text.isNotBlank() || recovered.toolCalls.isNotEmpty()) {
-                    finalContent = recovered.text
-                    activeToolCalls = recovered.toolCalls
-                    currentReasoningBlocks = recovered.reasoningBlocks
-                    if (!singleShotRecovery && recovered.toolCalls.isNotEmpty()) {
-                        toolRound++
-                        continue
-                    }
-                }
-                toolCallPending = false
-                break
-            }
-            if (!hadNonBookkeepingCalls && (
-                com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(strippedDraftCheck).isNotEmpty() ||
-                    strippedDraftCheck.length >= 60
-                )
-            ) {
-                finalContent = strippedDraftCheck
-                toolCallPending = false
-                break
-            }
-
-            // PS13: Only inspect PlanState blocks when executing an approved plan
-            val latestPlanAfterRound = if (isPlanRun || isApprovedPlanRun) {
-                container.planRoadmapManager.getCachedState(projectId)
-            } else null
-            if (latestPlanAfterRound?.blockedPoint != null) {
-                syncRoadmapUiFromPlanState(latestPlanAfterRound)
-                toolCallPending = false
-                break
-            }
-
-            val roundProgressSig = buildString {
-                append(patchedFilePaths.size).append(':')
-                append(duskFileMarkers.size).append(':')
-                append(latestPlanAfterRound?.points?.joinToString(",") { "${it.id}:${it.status}" }.orEmpty()).append(':')
-                append(accumulatedToolConfirmations.count { it.status == com.example.engine.ToolConfirmationStatus.APPROVED_DONE })
-            }
-            val progressWd = watchdog.recordRoundProgress(roundProgressSig)
-            if (!progressWd.allowed) {
-                watchdogAbortMessage = progressWd.abortReason
-                toolCallPending = false
-                break
-            }
-
-            val maxToolCtxChars = maxOf(
-                16_000,
-                ProgressiveContextReader.effectiveSafeInputChars(currentLoopModel) / 2
-            ).coerceAtMost(48_000)
-            val toolCtx = trimToolOutputsPreservingOrder(toolOutputs, maxToolCtxChars)
-            if (toolCtx.isBlank()) {
-                toolCallPending = false
-                break
-            }
-
-            val strippedDraft = strippedDraftCheck
-            val assistantTurnContent = if (roundStructuredCalls.isNotEmpty()) {
-                strippedDraft.take(2_400)
-            } else {
-                strippedDraft.ifBlank { "Step ${toolRound + 1} completed." }.take(2_400)
-            }
-            loopTurns += ChatTurn(
-                role = "assistant",
-                content = assistantTurnContent,
-                toolCalls = roundStructuredCalls.toList(),
-                reasoningBlocks = currentReasoningBlocks
-            )
-            val syntaxAlert = if (roundHasSyntaxError) {
-                "- CRITICAL: A tool or check above reported a syntax/validation error! Inspect the affected file and line numbers and fix it immediately before wrapping up.\n"
-            } else ""
-            // PS4: Recite ROADMAP.md only on approved plan runs
-            val tailRecitation = if (isPlanRun || isApprovedPlanRun) {
-                runCatching {
-                    container.planRoadmapManager.buildTailRecitation(projectId, consumeOwnerNotice = true)
-                }.getOrDefault("")
-            } else ""
-            val hasActiveRoadmap = tailRecitation.isNotBlank() || isApprovedPlanRun || isPlanRun
-            val completionHint = when {
-                hasActiveRoadmap && roundHasSyntaxError ->
-                    "- Fix the reported error for the active plan step, then call plan_update when evidence is real — do not skip ahead."
-                hasActiveRoadmap ->
-                    "- Stay on the active plan step only. Prefer the next tool for this step; call plan_update only with verified evidence. Do not dump a full answer or skip remaining steps."
-                patchedFilePaths.isNotEmpty() ->
-                    "- Otherwise, summarize what changed cleanly without rewriting the whole existing file."
-                else ->
-                    "- Complete the user's request directly now; emit another tool call only if genuinely required."
-            }
-            if (roundToolResultParts.isNotEmpty()) {
-                val guidanceBody = buildString {
-                    if (deferredWritesCount > 0) {
-                        append("[TOOLS_DEFERRED: $deferredWritesCount write tool call(s) deferred beyond per-round batch of 12 — emit remaining calls next round.]\n\n")
-                    }
-                    append("Using the verified live tool outputs above:\n")
-                    append(syntaxAlert)
-                    append("- If you need another line slice or tool step (avoiding identical duplicate reads), emit it directly now without asking the user.\n")
-                    append(completionHint)
-                    if (tailRecitation.isNotBlank()) {
-                        append("\n\n").append(tailRecitation)
-                    }
-                }
-                loopTurns += ChatTurn(
-                    role = "tool",
-                    content = guidanceBody,
-                    toolResults = roundToolResultParts.toList()
-                )
-            } else {
-                val nextUserTurnBody = buildString {
-                    append(toolCtx).append("\n\nUsing the verified live tool outputs above:\n")
-                    append(syntaxAlert)
-                    append("- If you need another line slice or tool step (avoiding identical duplicate reads), emit it directly now without asking the user.\n")
-                    append(completionHint)
-                    if (tailRecitation.isNotBlank()) {
-                        append("\n\n").append(tailRecitation)
-                    }
-                }
-                loopTurns += ChatTurn("user", nextUserTurnBody)
-            }
-            toolRound++
-            val allowMoreTools = toolRound < maxAgenticRounds
-            var grounded = runSingleStreamPass(
-                turns = loopTurns,
-                passAttachments = emptyList(),
-                targetModel = currentLoopModel,
-                targetAdapter = currentLoopAdapter,
-                targetSystemPrompt = currentLoopSystemPrompt,
-                effectiveHighThinking = effectiveHighThinking,
-                toolsSchemaString = toolsSchemaString,
-                isCreationRequest = isCreationRequest,
-                reasoningAcc = reasoningAcc,
-                streamToUi = true,
-                allowTools = allowMoreTools,
-                allowAutoFallback = allowAutoFallback,
-                convId = convId,
-                isExplicitPlanMode = isPlanRun
-            )
-            // Mid-loop healthy model auto-switch if provider failed or returned empty (PS5 + user rule)
-            if (allowAutoFallback &&
-                grounded.text.isBlank() &&
-                grounded.toolCalls.isEmpty() &&
-                grounded.error != null
-            ) {
-                val backup = AioModelCapabilityRouter.selectFailoverCandidates(
-                    failedModel = currentLoopModel,
-                    catalog = catalog.ifEmpty { latestCatalogSnapshot },
-                    connectedProviderIds = latestConnectedProviders,
-                    needsVision = false,
-                    needsVideo = false,
-                    allowPaidFallback = false,
-                    excludeModelKeys = triedModelKeys,
-                    isCooldownActive = ::isModelInCooldown,
-                    limit = 1
-                ).firstOrNull()
-                val backupAdapter = backup?.let { container.providerRegistry.get(it.providerId) }
-                if (backup != null && backupAdapter != null) {
-                    triedModelKeys.add("${backup.providerId.id}:${backup.id}")
-                    currentLoopModel = backup
-                    currentLoopAdapter = backupAdapter
-                    currentLoopSystemPrompt = rebuildSystemPrompt?.invoke(backup) ?: currentLoopSystemPrompt
-                    loopSwitchNotice = "Switched to ${backup.displayName}: ${grounded.error.take(40)}"
-                    _compactionNotice.value = loopSwitchNotice
-                    grounded = runSingleStreamPass(
-                        turns = loopTurns,
-                        passAttachments = emptyList(),
-                        targetModel = backup,
-                        targetAdapter = backupAdapter,
-                        targetSystemPrompt = currentLoopSystemPrompt,
-                        effectiveHighThinking = effectiveHighThinking,
-                        toolsSchemaString = toolsSchemaString,
-                        isCreationRequest = isCreationRequest,
-                        reasoningAcc = reasoningAcc,
-                        streamToUi = true,
-                        allowTools = allowMoreTools,
-                        allowAutoFallback = allowAutoFallback,
-                        convId = convId,
-                        isExplicitPlanMode = isPlanRun
-                    )
-                }
-            }
-            if (grounded.reasoning.isNotBlank() && !reasoningAcc.toString().contains(grounded.reasoning.take(40))) {
-                if (reasoningAcc.isNotEmpty() && !reasoningAcc.endsWith("\n")) reasoningAcc.append('\n')
-                reasoningAcc.append(grounded.reasoning.trim())
-                _streamingReasoning.value = reasoningAcc.toString().trim()
-                emitAgentEventSafe(
-                    com.example.engine.AgentEvent.ThinkingDelta(
-                        runId = agentRunId,
-                        projectId = projectId,
-                        conversationId = convId,
-                        delta = grounded.reasoning.trim().take(2_000)
-                    )
-                )
-            }
-            currentReasoningBlocks = grounded.reasoningBlocks
-            citations = mergeCitations(citations, grounded.citations)
-            if (grounded.text.isNotBlank() || grounded.toolCalls.isNotEmpty()) {
-                finalContent = grounded.text
-                activeToolCalls = grounded.toolCalls
-            } else {
-                if (!grounded.error.isNullOrBlank()) {
-                    val sanitizedSoFar = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(finalContent)
-                    finalContent = if (sanitizedSoFar.isBlank()) {
-                        "> **Provider Notice:** ${grounded.error}"
-                    } else {
-                        "$sanitizedSoFar\n\n> **Provider Notice:** ${grounded.error}"
-                    }
-                    _streamingContent.value = finalContent
-                }
-                activeToolCalls = emptyList()
-                toolCallPending = false
-                break
-            }
-        }
-
-        if (!toolCallPending && watchdogAbortMessage != null) {
-            appendTimelineStep(reasoningAcc, watchdogAbortMessage.orEmpty())
-            val sanitized = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(finalContent)
-            finalContent = if (sanitized.isBlank()) {
-                watchdogAbortMessage.orEmpty()
-            } else {
-                "$sanitized\n\n> **Loop Watchdog:** $watchdogAbortMessage"
-            }
-            _streamingContent.value = finalContent
-        }
-        if (executedToolSignatures.isNotEmpty()) {
-            finalContent = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent)
-            val injectedParts = mutableListOf<String>()
-            if (generatedMediaPaths.isNotEmpty()) {
-                val mediaMarkdown = generatedMediaPaths.distinct()
-                    .filterNot { finalContent.contains("aio-media://$it") }
-                    .joinToString("\n\n") { "![Generated Artwork](aio-media://$it)" }
-                if (mediaMarkdown.isNotBlank()) injectedParts += mediaMarkdown
-            }
-            if (generatedAudioPaths.isNotEmpty()) {
-                val audioMarkdown = generatedAudioPaths.distinct()
-                    .filterNot { finalContent.contains("aio-audio://$it") }
-                    .joinToString("\n\n") { path ->
-                        val label = when {
-                            path.contains("aio_song_") -> "AIO Studio Song"
-                            path.contains("aio_voice_") -> "AIO Voice Clip"
-                            else -> "Generated Audio"
-                        }
-                        "[$label](aio-audio://$path)"
-                    }
-                if (audioMarkdown.isNotBlank()) injectedParts += audioMarkdown
-            }
-            if (injectedParts.isNotEmpty()) {
-                val combinedMedia = injectedParts.joinToString("\n\n")
-                finalContent = if (finalContent.isBlank()) {
-                    "$combinedMedia\n\nReady to play or save from Projects."
-                } else {
-                    "$combinedMedia\n\n$finalContent"
-                }
-            } else if (finalContent.isBlank() && lastToolOutputsForFallback.isNotEmpty()) {
-                val cleanToolLines = lastToolOutputsForFallback.mapNotNull { raw ->
-                    val stripped = raw
-                        .replace(Regex("""\[[A-Z0-9_ -]+]:?\s*"""), "")
-                        .trim()
-                    stripped.takeIf { it.isNotBlank() }?.lineSequence()?.firstOrNull()?.take(220)
-                }
-                finalContent = if (lastAllMediaOnly && cleanToolLines.isNotEmpty()) {
-                    cleanToolLines.joinToString("\n")
-                } else if (patchedFilePaths.isNotEmpty()) {
-                    "Updated ${patchedFilePaths.joinToString(", ") { it.substringAfterLast('/') }}."
-                } else if (cleanToolLines.isNotEmpty()) {
-                    "AIO summary: ${cleanToolLines.take(3).joinToString(" · ")}"
-                } else {
-                    "Completed the requested action."
-                }
-            }
-            _streamingContent.value = finalContent
-            finalReasoning = reasoningAcc.toString().trim()
-        }
-
-        if (agentRunStarted) {
-            val finalRunStatus = when {
-                watchdogAbortMessage != null -> "ABORTED"
-                container.planRoadmapManager.getCachedState(projectId)?.blockedPoint != null -> "BLOCKED"
-                else -> "COMPLETED"
-            }
-            runCatching { eventCoordinator.completeRun(agentRunId, finalRunStatus) }
-        }
-        } finally {
-            _activeToolStatus.value = null
-            if (fgBuildServiceStarted) {
-                com.example.gemini.android.GeminiForegroundTurnService.stopBuildLoop(
-                    context = container.appContext,
-                    buildId = agentRunId
-                )
-            }
-        }
-
-        return AgenticLoopOutcome(
-            finalContent = finalContent,
-            finalReasoning = finalReasoning,
-            citations = citations,
-            patchedFilePaths = patchedFilePaths.toList(),
-            duskFileMarkers = duskFileMarkers.toList(),
-            switchNotice = loopSwitchNotice,
-            actualModelId = currentLoopModel.id,
-            invokedPlanCreateTool = invokedPlanCreateTool,
-            finalModel = currentLoopModel,
-            finalAdapter = currentLoopAdapter,
-            updatedSystemPrompt = currentLoopSystemPrompt
-        )
-    }
-
-    private suspend fun runPostStreamVerificationAndSave(
-        convId: String,
-        projectId: String,
-        buildJobId: String = "",
-        preparedAssistantMsgId: String,
-        initialFinalContent: String,
-        initialFinalReasoning: String,
-        initialCitations: List<GroundingCitation>,
-        activeModel: CatalogModel,
-        activeAdapter: com.example.ai.ProviderAdapter,
-        systemPrompt: String,
-        effectiveHighThinking: Boolean,
-        toolsSchemaString: String?,
-        isCreationRequest: Boolean,
-        isPlanRun: Boolean = false,
-        detectedCategory: com.example.ui.components.ArtifactCategory?,
-        activeCreation: ActiveCreationSource?,
-        latestUserMsg: String,
-        reasoningAcc: StringBuilder,
-        accumulatedToolConfirmations: MutableList<com.example.engine.AioToolInvocation>,
-        patchedFilePaths: List<String> = emptyList(),
-        duskFileMarkers: List<String> = emptyList(),
-        actualModelUsed: String = "",
-        switchNotice: String = "",
-        allowAutoFallback: Boolean = false,
-        invokedPlanCreateTool: Boolean = false,
-        mediaItems: List<com.example.gemini.protocol.GeminiMediaItem> = emptyList(),
-        preferSingleRunnableOutput: Boolean = false,
-        turnCheckpointId: String = "",
-        executionProfile: com.example.ai.ModelExecutionProfile = com.example.ai.ModelExecutionProfile.resolve(activeModel),
-        steeringDirective: String = ""
-    ) {
-        var finalContent = initialFinalContent
-        var finalReasoning = initialFinalReasoning
-        var citations = initialCitations
-
-        // 5b-patch. If incremental patches or Dusk project scaffolding updated files without
-        // re-emitting a monolithic code fence in chat text, attach the unified Dusk project card.
-        if ((patchedFilePaths.isNotEmpty() || duskFileMarkers.isNotEmpty()) &&
-            com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent).isEmpty() &&
-            !finalContent.contains("[[AIO_ATTACH:")
-        ) {
-            val vfsManifest = runCatching { container.aioSandboxVfs.readManifest(projectId) }.getOrNull()
-            val playablePath = patchedFilePaths.lastOrNull { p ->
-                p.endsWith(".aio", true) || p.endsWith(".html", true) || p.endsWith(".htm", true)
-            } ?: vfsManifest?.entryPath?.takeIf { it.isNotBlank() }
-            if (playablePath != null || (vfsManifest != null && patchedFilePaths.isNotEmpty())) {
-                val displayName = vfsManifest?.title?.takeIf { it.isNotBlank() }
-                    ?: playablePath?.substringAfterLast('/')?.ifBlank { projectId }
-                    ?: projectId
-                val projectRefTag = "[[AIO_ATTACH:aio://project/$projectId/project.aio|$displayName]]"
-                val summaryLine = if (finalContent.isBlank()) {
-                    "Updated `$displayName` in Dusk (${patchedFilePaths.size.coerceAtLeast(1)} file(s))."
-                } else {
-                    com.example.engine.IntentAndSpeechRouter.stripMachineTags(finalContent.trim())
-                }
-                finalContent = "$summaryLine\n\n$projectRefTag"
-                _streamingContent.value = finalContent
-            }
-        }
-
-        val userAskedForReview = CreationSourceTracker.isExplicitReviewOrAuditRequest(latestUserMsg)
-        if (finalContent.isNotBlank()) {
-            val normalizedCreationMd = withContext(Dispatchers.Default) {
-                com.example.engine.CreationLibraryHelper.normalizeAndDedupeCreationMarkdown(finalContent)
-            }
-            if (normalizedCreationMd != finalContent) {
-                finalContent = normalizedCreationMd
-                _streamingContent.value = finalContent
-            }
-        }
-
-        // 5c. Staged reasoning enforcement ONLY if no playable creation or Dusk multi-file project was produced yet
-        val combinedReasoningForDrafts = reasoningAcc.toString().ifBlank { finalReasoning }
-        val preEnforcementCreations = withContext(Dispatchers.Default) {
-            com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
-        }
-        if (!isPlanRun && detectedCategory != null && finalContent.isNotBlank() &&
-            patchedFilePaths.isEmpty() &&
-            duskFileMarkers.isEmpty() &&
-            !finalContent.contains("Autonomous Cloud Workspace Active") &&
-            (preEnforcementCreations.isEmpty() || userAskedForReview)
-        ) {
-            val harvestedDrafts = withContext(Dispatchers.Default) {
-                AioStagedCreationEngine.extractStageDrafts(combinedReasoningForDrafts + "\n" + finalContent)
-            }
-            val stageAudit = withContext(Dispatchers.Default) {
-                AioStagedCreationEngine.auditStageExecution(
-                    reasoningTrace = combinedReasoningForDrafts,
-                    finalContent = finalContent,
-                    category = detectedCategory,
-                    drafts = harvestedDrafts,
-                    promptHint = latestUserMsg
-                )
-            }
-            val canAffordEnforcement = !ProgressiveContextReader.isLowContextModel(activeModel) ||
-                (harvestedDrafts.sumOf { it.content.length } + finalContent.length) <=
-                ProgressiveContextReader.effectiveSafeInputChars(activeModel)
-            if (stageAudit.requiresEnforcementPass && canAffordEnforcement) {
-                _compactionNotice.value = "Completing ${detectedCategory.label.lowercase()} build stages…"
-                val titleHint = activeCreation?.title
-                    ?: Regex("""(?m)^(?:@title|title:)\s*(.+)$""").find(combinedReasoningForDrafts)?.groupValues?.getOrNull(1)?.trim()
-                    ?: ""
-                val enforcementPrompt = AioStagedCreationEngine.buildStrictEnforcementPrompt(
-                    userPrompt = latestUserMsg,
-                    titleHint = titleHint,
-                    category = detectedCategory,
-                    audit = stageAudit,
-                    drafts = harvestedDrafts,
-                    partialFinalContent = finalContent
-                )
-                val enforced = runSingleStreamPass(
-                    turns = listOf(ChatTurn("user", enforcementPrompt)),
-                    passAttachments = emptyList(),
-                    targetModel = activeModel,
-                    targetAdapter = activeAdapter,
-                    targetSystemPrompt = systemPrompt,
-                    effectiveHighThinking = effectiveHighThinking,
-                    toolsSchemaString = toolsSchemaString,
-                    isCreationRequest = isCreationRequest,
-                    reasoningAcc = reasoningAcc,
-                    streamToUi = true,
-                    allowTools = false,
-                    allowAutoFallback = allowAutoFallback,
-                    convId = convId
-                )
-                if (enforced.text.isNotBlank()) {
-                    finalContent = enforced.text
-                    citations = mergeCitations(citations, enforced.citations)
-                    _streamingContent.value = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(finalContent)
-                    finalReasoning = reasoningAcc.toString().trim()
-                }
-            }
-        }
-        if (finalContent.isNotBlank()) {
-            val preWriteCleaned = com.example.gemini.protocol.GeminiTextSanitizer.sanitizeFinalText(
-                com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(
-                    finalContent,
-                    keepWriteConfirmations = true
-                )
-            )
-            val dedupedCleaned = withContext(Dispatchers.Default) {
-                com.example.engine.CreationLibraryHelper.normalizeAndDedupeCreationMarkdown(preWriteCleaned)
-            }
-            if (dedupedCleaned != finalContent) {
-                finalContent = dedupedCleaned
-                _streamingContent.value = finalContent
-            }
-        }
-        if (com.example.engine.IntentAndSpeechRouter.isEffectivelyEmptyResponse(finalContent)) {
-            val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
-            _highDemandPause.value = HighDemandPauseState(
-                tier = currentAioTier,
-                message = "No answer came back from ${activeModel.displayName}. Retry or choose another model.",
-                promptText = latestUserMsg,
-                attachments = emptyList(),
-                workspaceId = savedWs,
-                failedProviderId = activeModel.providerId.id,
-                failedModelId = activeModel.id,
-                failedModelName = activeModel.displayName,
-                errorCode = "EMPTY_RESPONSE",
-                canSwitchWebAccount = activeModel.providerId == ProviderId.GEMINI,
-                isEmptyResponse = true
-            )
-            container.diagnosticsLogger.logEvent(
-                tag = "EmptyResponseGuard",
-                message = "Blocked degenerate/empty reply from ${activeModel.providerId.id}:${activeModel.id}"
-            )
-            return
-        }
-
-        // 6. Local static lint check (extra LLM repair pass runs ONLY if user explicitly asked for review/fix)
-        val initialCreations = withContext(Dispatchers.Default) {
-            com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
-        }
-        val brokenCreation = initialCreations.firstOrNull { creation ->
-            creation.project.repairPrompt != null || creation.isTruncatedFence
-        }
-        if (brokenCreation != null && (userAskedForReview || brokenCreation.isTruncatedFence)) {
-            _roadmapState.value?.let { curRm ->
-                _roadmapState.value = curRm.copy(
-                    phase = com.example.ai.AgenticPhase.CHECK,
-                    progressPercent = 94,
-                    focusingOnStep = "Repairing syntax issues",
-                    activeStepIndex = curRm.steps.lastIndex.coerceAtLeast(0)
-                )
-            }
-            val originalErrors = com.example.engine.CreationLibraryHelper.errorCount(brokenCreation)
-            val healPrompt = brokenCreation.project.repairPrompt ?: buildString {
-                append("Your previous creation was cut off before the closing fence. Return the COMPLETE, finished, self-contained file inside a single ")
-                append(if (brokenCreation.isAioScript) "```aio" else "```html")
-                append(" fence. Keep the exact concept, design direction, and features, and make sure every tag and bracket is closed.\n\nPartial output:\n```")
-                append(if (brokenCreation.isAioScript) "aio" else "html")
-                append("\n").append(brokenCreation.rawSource.trim()).append("\n```")
-            }
-            if (originalErrors > 0) {
-                _compactionNotice.value = "Repairing $originalErrors syntax issue(s)…"
-                finalReasoning = reasoningAcc.toString().trim()
-
-                val repairAcc = StringBuilder()
-                var repairFull = ""
-                runCatching {
-                    activeAdapter.streamChat(
-                        NormalizedChatRequest(
-                            model = activeModel,
-                            messages = listOf(ChatTurn("user", healPrompt)),
-                            systemPrompt = "You are a precise code repair engineer. Fix every syntax, bracket, truncation, and missing DOM ID error. Return one complete runnable creation fence.",
-                            enableSearchGrounding = false,
-                            enableHighThinking = false,
-                            allowPaidFallback = false
-                        )
-                    ).collect { ev ->
-                        when (ev) {
-                            is NormalizedStreamEvent.Status -> Unit
-                            is NormalizedStreamEvent.Delta -> if (ev.textDelta.isNotEmpty()) repairAcc.append(ev.textDelta)
-                            is NormalizedStreamEvent.Completed -> repairFull = ev.fullText.ifBlank { repairAcc.toString() }
-                            is NormalizedStreamEvent.Error -> Unit
-                        }
-                    }
-                }
-                val repairedText = repairFull.ifBlank { repairAcc.toString() }
-                val repairedCreation = com.example.engine.CreationLibraryHelper
-                    .extractCreationsFromMarkdown(repairedText)
-                    .firstOrNull()
-                if (repairedCreation != null &&
-                    com.example.engine.CreationLibraryHelper.isSafeReplacement(brokenCreation, repairedCreation)
-                ) {
-                    val repairedErrors = com.example.engine.CreationLibraryHelper.errorCount(repairedCreation)
-                    if (repairedErrors < originalErrors) {
-                        finalContent = com.example.engine.CreationLibraryHelper.replaceCreationFence(
-                            markdown = finalContent,
-                            original = brokenCreation,
-                            replacement = repairedCreation
-                        )
-                        _streamingContent.value = finalContent
-                        _compactionNotice.value = "Static syntax check repaired cleanly."
-                        finalReasoning = reasoningAcc.toString().trim()
-                    }
-                }
-            }
-        }
-
-        // 7. Automatic offscreen WebView verification & thumbnail capture for newly generated creations;
-        //    LLM visual auto-repair triggers on user review requests or concrete runtime defects (non-Web-Session).
-        val postLintCreations = withContext(Dispatchers.Default) {
-            com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
-        }
-        val primaryCreation = postLintCreations.firstOrNull()
-        val isWebGeminiPostTurn = activeModel.providerId == ProviderId.GEMINI &&
-            currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
-        if (primaryCreation != null && primaryCreation.project.htmlContent.length >= 120) {
-            _roadmapState.value?.let { curRm ->
-                _roadmapState.value = curRm.copy(
-                    phase = com.example.ai.AgenticPhase.CHECK,
-                    progressPercent = 96,
-                    focusingOnStep = if (userAskedForReview) "Reviewing layout & WebView render" else "Verifying render & runtime"
-                )
-            }
-            if (userAskedForReview) {
-                _compactionNotice.value = "Reviewing \"${primaryCreation.project.title}\" in WebView…"
-            }
-            val report = runCatching {
-                OffscreenCreationInspector.inspectAndCapture(
-                    context = container.appContext,
-                    compiledHtml = primaryCreation.project.htmlContent,
-                    contentHash = primaryCreation.contentHash
-                )
-            }.getOrNull()
-
-            if (!userAskedForReview && report != null && report.hasIssues) {
-                appendTimelineStep(
-                    reasoningAcc,
-                    "Offscreen verify flagged: ${report.diagnosticSummary().lineSequence().firstOrNull().orEmpty().take(120)}"
-                )
-            }
-
-            val studioReport = runCatching {
-                withContext(Dispatchers.Default) {
-                    com.example.engine.AioStudioBar.evaluate(
-                        html = primaryCreation.project.htmlContent,
-                        category = primaryCreation.project.category
-                    )
-                }
-            }.getOrNull()
-
-            val mustQualityGaps = studioReport?.gaps
-                ?.filter { it.severity == com.example.engine.GapSeverity.MUST }
-                .orEmpty()
-            val failsQualityGate = userAskedForReview && studioReport != null &&
-                !studioReport.rubric.meetsReleaseGate &&
-                (studioReport.tier == com.example.engine.StudioTier.PROTOTYPE || mustQualityGaps.isNotEmpty())
-
-            val canAffordVisualRepair = !ProgressiveContextReader.isLowContextModel(activeModel) ||
-                primaryCreation.rawSource.length <= (ProgressiveContextReader.effectiveSafeInputChars(activeModel) * 1.35).toInt()
-            val shouldAttemptRepair = (userAskedForReview && ((report != null && report.hasIssues) || failsQualityGate)) ||
-                (!userAskedForReview && !isWebGeminiPostTurn && report != null && (report.runtimeErrors.isNotEmpty() || report.isBlankScreen || report.hasCollapsedCanvas))
-
-            if (shouldAttemptRepair && canAffordVisualRepair) {
-                val combinedDiag = buildString {
-                    val renderDiag = report?.diagnosticSummary().orEmpty()
-                    if (renderDiag.isNotBlank()) append(renderDiag).append("\n")
-                    if (failsQualityGate && mustQualityGaps.isNotEmpty()) {
-                        append("Universal Quality Gate (${studioReport.tier.label}, rubric ${"%.1f".format(studioReport.rubric.averageScore)}/5.0):\n")
-                        mustQualityGaps.take(4).forEach { gap ->
-                            append("- ${gap.title}: ${gap.fix}\n")
-                        }
-                    }
-                }.trim()
-                _compactionNotice.value = "Polishing render layout for \"${primaryCreation.project.title}\"…"
-                val fence = if (primaryCreation.isAioScript) "aio" else "html"
-                val visualAttachments = buildList {
-                    val bytes = report?.screenshotPngBytes
-                    if (bytes != null && ModelCapability.VISION in activeModel.capabilities) {
-                        val bmp = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
-                        if (bmp != null) {
-                            add(ChatAttachment(name = "preview_screenshot.png", mimeType = "image/png", bytes = bytes, bitmap = bmp))
-                        }
-                    }
-                }
-                val visualRepairPrompt = buildString {
-                    append("I just rendered \"${primaryCreation.project.title}\" in Android WebView and audited its layout & quality")
-                    if (visualAttachments.isNotEmpty()) append(" (screenshot attached)")
-                    append(". The automated inspection caught these real issues:\n")
-                    append(combinedDiag).append("\n\n")
-                    append("Fix every issue above while keeping all existing features, art direction, CSS, controls, and audio. ")
-                    append("Use Android 8.1 safe CSS (`height: 100%; height: 100vh;` alongside `var(--aio-vh, 100vh)`), keep active controls & bottom sheet accents vivid against the canvas (no stark white defaults or overlapping HUDs), and paint a rich animated first frame immediately behind any modal. ")
-                    append("CRITICAL: Return ONLY the COMPLETE updated file inside a single ```$fence fence with ZERO prose or commentary inside the fence.\n\n")
-                    append("CURRENT COMPLETE SOURCE:\n```$fence\n")
-                    append(primaryCreation.rawSource.trim())
-                    append("\n```")
-                }
-
-                val visAcc = StringBuilder()
-                var visFull = ""
-                runCatching {
-                    activeAdapter.streamChat(
-                        NormalizedChatRequest(
-                            model = activeModel,
-                            messages = listOf(ChatTurn("user", visualRepairPrompt)),
-                            systemPrompt = "You are a senior frontend & game rendering engineer reviewing your own live Android WebView screenshot. Return one complete, polished, error-free runnable file inside the code fence with zero commentary.",
-                            attachments = visualAttachments,
-                            enableSearchGrounding = false,
-                            enableHighThinking = false,
-                            allowPaidFallback = false
-                        )
-                    ).collect { ev ->
-                        when (ev) {
-                            is NormalizedStreamEvent.Status -> Unit
-                            is NormalizedStreamEvent.Delta -> if (ev.textDelta.isNotEmpty()) visAcc.append(ev.textDelta)
-                            is NormalizedStreamEvent.Completed -> visFull = ev.fullText.ifBlank { visAcc.toString() }
-                            is NormalizedStreamEvent.Error -> Unit
-                        }
-                    }
-                }
-                val visRepaired = com.example.engine.CreationLibraryHelper
-                    .extractCreationsFromMarkdown(visFull.ifBlank { visAcc.toString() })
-                    .firstOrNull()
-                if (visRepaired != null &&
-                    com.example.engine.CreationLibraryHelper.isSafeReplacement(primaryCreation, visRepaired) &&
-                    com.example.engine.CreationLibraryHelper.errorCount(visRepaired) <=
-                    com.example.engine.CreationLibraryHelper.errorCount(primaryCreation)
-                ) {
-                    finalContent = com.example.engine.CreationLibraryHelper.replaceCreationFence(
-                        markdown = finalContent,
-                        original = primaryCreation,
-                        replacement = visRepaired
-                    )
-                    _streamingContent.value = finalContent
-                    runCatching {
-                        OffscreenCreationInspector.inspectAndCapture(
-                            context = container.appContext,
-                            compiledHtml = visRepaired.project.htmlContent,
-                            contentHash = visRepaired.contentHash
-                        )
-                    }
-                    if (userAskedForReview || currentDeveloperMode) {
-                        _compactionNotice.value = report?.playtestSummary?.takeIf { it.isNotBlank() }
-                            ?: "Verified creation ready."
-                    }
-                }
-            } else if ((userAskedForReview || currentDeveloperMode) && report?.thumbFile != null) {
-                _compactionNotice.value = report.playtestSummary.takeIf { it.isNotBlank() }
-                    ?: "Interactive playtest & thumbnail verified."
-            }
-            finalReasoning = reasoningAcc.toString().trim()
-        }
-
-        // 7b. Plan Mode is frozen: never publish blocking plan approval cards.
-        _pendingPlanProposal.value = null
-        toolExecutor.autoTodoTracker.markAllCompleted()
-
-        // 8. Truthfulness Gate (TRD v22): Run AioStaticValidator before signing off 100%; fail <= 95% if blocking issues exist.
-        val verifiedCreations = withContext(Dispatchers.Default) {
-            com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
-        }
-        val primaryVerified = verifiedCreations.firstOrNull()
-        val staticGateReport = primaryVerified?.let { cr ->
-            withContext(Dispatchers.Default) {
-                com.example.engine.AioStaticValidator.validate(
-                    filePath = cr.storageFileName,
-                    rawContent = cr.rawSource,
-                    requireEmbeddedIndex = false
-                )
-            }
-        }
-        val gateFailed = primaryVerified != null &&
-            (primaryVerified.isTruncatedFence || staticGateReport?.passed == false)
-        val issueCountForGate = when {
-            primaryVerified == null -> 0
-            primaryVerified.isTruncatedFence -> maxOf(1, staticGateReport?.blockingErrorCount ?: 1)
-            else -> staticGateReport?.blockingErrorCount ?: 0
-        }
-
-        if (_roadmapState.value != null && _pendingPlanProposal.value == null &&
-            activePlanState.value?.points.isNullOrEmpty()
-        ) {
-            advanceRoadmapSequential(
-                stepLabel = if (gateFailed) {
-                    "Verify Failed — $issueCountForGate ${if (issueCountForGate == 1) "issue" else "issues"}"
-                } else {
-                    "Verified & ready"
-                },
-                isCompletionStep = true,
-                failed = gateFailed
-            )
-        }
-        if (buildJobId.isNotBlank() && (isCreationRequest || primaryVerified != null)) {
-                runCatching {
-                    container.cloudRuntimeSyncRepository.recordBuildProgress(
-                        projectId = projectId,
-                        jobId = buildJobId,
-                        status = if (gateFailed) "VERIFY_FAILED" else "COMPLETED",
-                        currentPhase = "CHECK",
-                        focusingOn = if (gateFailed) {
-                            "Verify Failed — $issueCountForGate ${if (issueCountForGate == 1) "issue" else "issues"}"
-                        } else {
-                            "Verified & ready"
-                        },
-                        progressPercent = if (gateFailed) 95 else 100,
-                        issueCount = issueCountForGate,
-                        activeVersionHash = primaryVerified?.contentHash.orEmpty()
-                    )
-                }
-            }
-        if (turnCheckpointId.isNotBlank() && primaryVerified != null) {
-            runCatching {
-                container.jamCheckpointCoordinator.markVerificationOutcome(
-                    projectId = projectId,
-                    checkpointId = turnCheckpointId,
-                    passed = !gateFailed,
-                    summary = if (gateFailed) {
-                        "Verify failed ($issueCountForGate issue(s))"
-                    } else {
-                        "Verified (${primaryVerified.storageFileName})"
-                    }
-                )
-            }
-        }
-        if (primaryVerified != null) {
-            val convWsId = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_ark_studio"
-            runCatching {
-                container.database.draftBuildDao().upsert(
-                    com.example.data.local.DraftBuildEntity(
-                        id = "draft_${primaryVerified.storageId}",
-                        workspaceId = convWsId,
-                        projectId = projectId,
-                        title = primaryVerified.project.title,
-                        creationType = primaryVerified.project.category.label,
-                        status = if (gateFailed) "VERIFY_FAILED" else "READY_UNAPPROVED",
-                        entryPath = primaryVerified.storageFileName,
-                        rawSource = primaryVerified.rawSource,
-                        versionHash = primaryVerified.contentHash,
-                        issueCount = issueCountForGate,
-                        linkedCreationId = primaryVerified.storageId
-                    )
-                )
-            }
-        }
-
-        val recordedByKey = accumulatedToolConfirmations.associateBy { "${it.toolName}:${it.rawJson}" }
-        val trailingWriteConfirmations = com.example.engine.AioToolRegistry.extractAllToolInvocations(finalContent)
-            .filter { it.category == com.example.engine.ToolCategory.WRITE_OR_EXTERNAL }
-            .filterNot { "${it.toolName}:${it.rawJson}" in recordedByKey }
-        val writeConfirmations = accumulatedToolConfirmations + trailingWriteConfirmations
-
-        val conv = conversations.value.firstOrNull { it.id == convId }
-        val targetWorkspaceId = conv?.workspaceId
-            ?: runCatching { container.preferencesStore.preferences.first().activeWorkspaceId }.getOrDefault("ws_default")
-        val savedNow = System.currentTimeMillis()
-        runCatching {
-            val devDao = container.database.devFileDao()
-            val cpDao = container.database.creationCheckpointDao()
-            val extractedCreationsToSave = withContext(Dispatchers.Default) {
-                com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
-            }
-            val allExistingDev = devDao.listAll()
-            extractedCreationsToSave.forEach { extracted ->
-                val existing = allExistingDev.firstOrNull {
-                    it.projectId == projectId && projectId.isNotBlank()
-                } ?: allExistingDev.firstOrNull {
-                    it.id == extracted.storageId
-                } ?: allExistingDev.firstOrNull {
-                    it.path.equals(extracted.storageFileName, ignoreCase = true)
-                }
-                val targetId = existing?.id
-                    ?: "creation_${com.example.engine.CreationLibraryHelper.sha256Short(projectId.ifBlank { extracted.contentHash })}"
-                val canonicalPath = existing?.path?.takeIf { it.isNotBlank() }
-                    ?: com.example.engine.ProjectFileCacheRepository.canonicalCreationPath(
-                        title = extracted.project.title,
-                        language = extracted.storageLanguage,
-                        shortId = projectId.takeLast(6)
-                    )
-                var latestVer = cpDao.latestVersion(targetId)
-                val continuity = AioProjectVersionManager.assessContinuity(
-                    previousSource = existing?.content.orEmpty(),
-                    newSource = extracted.rawSource
-                )
-                if (existing != null && existing.content != extracted.rawSource) {
-                    runCatching {
-                        container.aioSandboxVfs.snapshotBeforeWrite(
-                            projectId = projectId,
-                            relativePath = canonicalPath,
-                            content = existing.content,
-                            reason = "Chat revision pre-edit snapshot"
-                        )
-                    }
-                    if (latestVer == 0) {
-                        val preEditRecord = AioProjectVersionManager.createVersionRecord(
-                            version = 1,
-                            title = extracted.project.title,
-                            source = existing.content,
-                            note = "Pre-edit backup"
-                        )
-                        cpDao.insert(
-                            com.example.data.local.CreationCheckpointEntity(
-                                id = "cp_${UUID.randomUUID().toString().take(10)}",
-                                creationId = targetId,
-                                versionNumber = preEditRecord.versionNumber,
-                                title = preEditRecord.title,
-                                language = existing.language.ifBlank { extracted.storageLanguage },
-                                rawSource = existing.content,
-                                note = preEditRecord.changeSummary,
-                                createdAtMillis = (savedNow - 1L).coerceAtLeast(0L)
-                            )
-                        )
-                        latestVer = 1
-                    }
-                }
-                val nextVer = (latestVer + 1).coerceAtLeast(existing?.versionNumber ?: 1)
-                devDao.upsert(
-                    com.example.data.local.DevFileEntity(
-                        id = targetId,
-                        workspaceId = existing?.workspaceId ?: targetWorkspaceId,
-                        path = canonicalPath,
-                        language = extracted.storageLanguage,
-                        content = extracted.rawSource,
-                        updatedAtMillis = savedNow,
-                        isStarred = existing?.isStarred ?: false,
-                        isPinned = existing?.isPinned ?: false,
-                        approvalState = if (gateFailed && existing?.isStarred != true) "VERIFY_FAILED" else (existing?.approvalState ?: "APPROVED"),
-                        thumbnailPath = existing?.thumbnailPath.orEmpty(),
-                        identityHash = extracted.contentHash,
-                        projectId = projectId,
-                        versionNumber = nextVer,
-                        fileTreeJson = existing?.fileTreeJson ?: "[]"
-                    )
-                )
-                runCatching {
-                    container.projectFileCacheRepository.cacheFile(
-                        projectId = projectId,
-                        path = canonicalPath,
-                        content = extracted.rawSource,
-                        markRead = true,
-                        nowMillis = savedNow
-                    )
-                    val shouldSyncVfsWorkspace = !preferSingleRunnableOutput ||
-                        patchedFilePaths.isNotEmpty() ||
-                        isPlanRun ||
-                        invokedPlanCreateTool
-                    if (shouldSyncVfsWorkspace) {
-                        container.aioSandboxVfs.syncSourceFileToVfs(
-                            projectId = projectId,
-                            rawPath = canonicalPath,
-                            content = extracted.rawSource,
-                            titleHint = extracted.project.title,
-                            advancePatchCounter = existing != null,
-                            advanceRevision = existing != null
-                        )
-                        container.planRoadmapManager.getCachedState(projectId)?.let { trackedPlan ->
-                            if ((isPlanRun || invokedPlanCreateTool || activePlanState.value?.points?.isNotEmpty() == true) &&
-                                trackedPlan.points.isEmpty() && _roadmapState.value?.steps?.isNotEmpty() == true
-                            ) {
-                                _roadmapState.value?.let { rm ->
-                                    val rmMd = buildString {
-                                        append("# Roadmap — ").append(extracted.project.title).append("\n\n")
-                                        rm.steps.forEachIndexed { idx, stepTitle ->
-                                            append("- [ ] P").append(idx + 1).append(' ').append(stepTitle).append('\n')
-                                        }
-                                    }
-                                    container.aioSandboxVfs.writeDocFile(projectId, "ROADMAP.md", rmMd)
-                                }
-                            }
-                        }
-                        val walkthroughMd = buildString {
-                            append("# Verification Walkthrough — ").append(extracted.project.title).append("\n\n")
-                            append("## Build Verification Status: ").append(if (gateFailed) "FAILED" else "PASSED").append("\n\n")
-                            append("### 1. Static Checks & Syntax\n")
-                            if (staticGateReport != null) {
-                                append("- Status: ").append(if (staticGateReport.passed) "Passed" else "Has Issues").append("\n")
-                                append("- Blocking Errors: ").append(staticGateReport.blockingErrorCount).append("\n")
-                                append("- Warnings: ").append(staticGateReport.warningCount).append("\n")
-                                if (staticGateReport.issues.isNotEmpty()) {
-                                    append("- Findings:\n")
-                                    staticGateReport.issues.take(5).forEach { issue ->
-                                        append("  * ").append(issue.code).append(": ").append(issue.message).append('\n')
-                                    }
-                                }
-                            } else {
-                                append("- Static analysis: Clean (0 syntax or tag balance issues)\n")
-                            }
-                            append("\n### 2. Visual & Structural Inspection\n")
-                            append("- Truncation check: ").append(if (extracted.isTruncatedFence) "FENCE TRUNCATED" else "Complete fence intact").append("\n")
-                            append("- Content Hash: `").append(extracted.contentHash).append("`\n")
-                            append("- Entry Path: `").append(canonicalPath).append("`\n")
-                            append("- Language: ").append(extracted.storageLanguage).append("\n")
-                            append("\n### 3. Runtime Console & Telemetry\n")
-                            append("- Active Version: v").append(nextVer).append("\n")
-                            append("- Continuity: ").append(if (continuity.valid) "Intact" else "Break detected: ${continuity.reason}").append("\n")
-                            append("- Timestamp: ").append(java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(savedNow))).append("\n")
-                        }
-                        container.aioSandboxVfs.writeDocFile(projectId, "WALKTHROUGH.md", walkthroughMd)
-                    }
-                }
-                val prevCheckpoint = cpDao.listForCreation(targetId).firstOrNull()
-                if (prevCheckpoint == null || prevCheckpoint.rawSource != extracted.rawSource) {
-                    val baseNote = when {
-                        !continuity.valid && !continuity.reason.isNullOrBlank() -> "Continuity warning: ${continuity.reason}"
-                        latestVer == 0 -> "Initial generation"
-                        else -> "Chat update / polish"
-                    }
-                    val nextRecord = AioProjectVersionManager.createVersionRecord(
-                        version = nextVer,
-                        title = extracted.project.title,
-                        source = extracted.rawSource,
-                        note = baseNote
-                    )
-                    cpDao.insert(
-                        com.example.data.local.CreationCheckpointEntity(
-                            id = "cp_${UUID.randomUUID().toString().take(10)}",
-                            creationId = targetId,
-                            versionNumber = nextRecord.versionNumber,
-                            title = nextRecord.title,
-                            language = extracted.storageLanguage,
-                            rawSource = extracted.rawSource,
-                            note = nextRecord.changeSummary,
-                            createdAtMillis = savedNow
-                        )
-                    )
-                    cpDao.pruneOldVersions(targetId, keepCount = 12)
-                }
-                // Maintain 1:1 CreationRegistry and ChatTaskRecord (Spec §§13.2, 15.1)
-                runCatching {
-                    container.database.creationRegistryDao().upsert(
-                        com.example.data.local.CreationRegistryEntity(
-                            creationId = targetId,
-                            projectId = projectId,
-                            title = extracted.project.title,
-                            relativeFilePath = canonicalPath,
-                            entryPath = canonicalPath,
-                            sourceHash = extracted.contentHash,
-                            updatedAtMillis = savedNow
-                        )
-                    )
-                    container.database.chatTaskRecordDao().upsert(
-                        com.example.data.local.ChatTaskRecordEntity(
-                            conversationId = convId,
-                            currentRequest = extracted.project.title,
-                            lastGoodSnapshotHash = extracted.contentHash,
-                            status = if (gateFailed) "BLOCKED" else "COMPLETED",
-                            activeCreationId = targetId,
-                            updatedAtMillis = savedNow
-                        )
-                    )
-                }
-                if (turnCheckpointId.isNotBlank()) {
-                    runCatching {
-                        container.jamCheckpointCoordinator.recordModifiedFile(projectId, turnCheckpointId, canonicalPath)
-                    }
-                }
-            }
-
-            // Multi-file Dusk workspace sync + bounded Diagnostic Critic Loop
-            if (extractedCreationsToSave.isEmpty() &&
-                projectId.isNotBlank() &&
-                (patchedFilePaths.isNotEmpty() || duskFileMarkers.isNotEmpty())
-            ) {
-                verifyAndPersistDuskProject(
-                    convId = convId,
-                    projectId = projectId,
-                    buildJobId = buildJobId,
-                    preparedAssistantMsgId = preparedAssistantMsgId,
-                    citations = citations,
-                    activeModel = activeModel,
-                    activeAdapter = activeAdapter,
-                    systemPrompt = systemPrompt,
-                    toolsSchemaString = toolsSchemaString,
-                    isPlanRun = isPlanRun,
-                    reasoningAcc = reasoningAcc,
-                    accumulatedToolConfirmations = accumulatedToolConfirmations,
-                    turnCheckpointId = turnCheckpointId,
-                    executionProfile = executionProfile,
-                    convTitle = conv?.title,
-                    allExistingDev = allExistingDev,
-                    targetWorkspaceId = targetWorkspaceId,
-                    savedNow = savedNow
-                )
-            }
-        }
-
-        val savedCreationsForTrace = com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
-        savedCreationsForTrace.forEach { ext ->
-            val fname = ext.storageFileName.ifBlank { "${ext.project.title}.html" }
-            val marker = "**Creating $fname**"
-            if (!finalReasoning.contains(marker)) {
-                finalReasoning = if (finalReasoning.isBlank()) marker else "$finalReasoning\n$marker"
-            }
-        }
-        val persistedTodos = toolExecutor.autoTodoTracker.items.value
-        val persistedTodoMarker = com.example.engine.AutoTodoParser.encodeTraceMarker(persistedTodos)
-        if (persistedTodoMarker.isNotBlank()) {
-            val cleanedReasoning = com.example.engine.AutoTodoParser.stripTraceMarker(finalReasoning)
-            finalReasoning = if (cleanedReasoning.isBlank()) {
-                persistedTodoMarker
-            } else {
-                "$cleanedReasoning\n$persistedTodoMarker"
-            }
-        }
-        val finalTurnSegments = turnTimelineBuilder.markAllDone()
-        val persistedSegmentsMarker = com.example.engine.TurnTimelineCodec.encodeTraceMarker(finalTurnSegments)
-        if (persistedSegmentsMarker.isNotBlank()) {
-            val cleanedForSegments = com.example.engine.TurnTimelineCodec.stripTraceMarker(finalReasoning)
-            finalReasoning = if (cleanedForSegments.isBlank()) {
-                persistedSegmentsMarker
-            } else {
-                "$cleanedForSegments\n$persistedSegmentsMarker"
-            }
-        }
-
-        val tokenEstimate = (finalContent.length / 4).coerceAtLeast(1)
-        val citationsJson = if (mediaItems.isNotEmpty()) {
-            com.example.ui.components.serializeMessageExtrasJson(citations, mediaItems)
-        } else {
-            JSONArray().apply {
-                citations.forEach { c ->
-                    put(JSONObject().apply {
-                        put("title", c.title)
-                        put("url", c.url)
-                    })
-                }
-            }.toString()
-        }
-
-        val allFileMarkers = linkedSetOf<String>().apply {
-            addAll(duskFileMarkers)
-            if (isEmpty() && patchedFilePaths.isNotEmpty()) {
-                patchedFilePaths.take(10).forEach { rel ->
-                    val txt = runCatching { container.aioSandboxVfs.readFileContent(projectId, rel) }.getOrNull()
-                    if (txt != null) {
-                        val lang = com.example.engine.RepoMapBuilder.inferLanguage(rel, txt)
-                        add("[[DUSK_FILE:$projectId:$rel|${txt.lines().size}|$lang]]")
-                    }
-                }
-            }
-        }
-
-        var cleanedFinalContent = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(
-            rawText = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent, keepWriteConfirmations = true),
-            keepWriteConfirmations = true
-        )
-        val missingMarkers = allFileMarkers.filterNot { marker -> cleanedFinalContent.contains(marker) }
-        if (missingMarkers.isNotEmpty()) {
-            cleanedFinalContent = buildString {
-                if (cleanedFinalContent.isNotBlank()) append(cleanedFinalContent.trimEnd()).append("\n\n")
-                missingMarkers.take(12).forEach { m -> append(m).append('\n') }
-            }.trim()
-        }
-        _activeToolStatus.value = null
-        container.database.messageDao().upsert(
-            MessageEntity(
-                id = preparedAssistantMsgId,
-                conversationId = convId,
-                role = "assistant",
-                content = cleanedFinalContent,
-                reasoningTrace = finalReasoning,
-                providerId = activeModel.providerId.id,
-                modelId = activeModel.id,
-                actualModelUsed = actualModelUsed.ifBlank { activeModel.id },
-                switchNotice = switchNotice,
-                citationsJson = citationsJson,
-                tokenCount = tokenEstimate.coerceAtLeast((cleanedFinalContent.length / 4).coerceAtLeast(1)),
-                createdAtMillis = savedNow
-            )
-        )
-        if (writeConfirmations.isNotEmpty()) {
-            _toolConfirmations.value = _toolConfirmations.value + (preparedAssistantMsgId to writeConfirmations)
-        }
-        if (conv != null) {
-            val smartTitle = deriveConversationTitleIfAuto(
-                currentTitle = conv.title,
-                userPrompt = latestUserMsg,
-                creationTitle = savedCreationsForTrace.firstOrNull()?.project?.title,
-                assistantContent = cleanedFinalContent
-            )
-            container.database.conversationDao().upsert(
-                conv.copy(
-                    title = smartTitle,
-                    updatedAtMillis = savedNow
-                )
-            )
-        }
-
-        // Enqueue Ticket M5 Dreaming Consolidation after creation, patch, or bound project turns
-        val hasCachedProject = runCatching {
-            container.database.fileCacheDao().listByProject(projectId).isNotEmpty()
-        }.getOrDefault(false)
-        if (hasCachedProject || savedCreationsForTrace.isNotEmpty() || patchedFilePaths.isNotEmpty() || isCreationRequest) {
-            runCatching {
-                com.example.engine.DreamingConsolidationWorker.enqueue(
-                    context = container.appContext,
-                    projectId = projectId,
-                    conversationId = convId
-                )
-            }
-        }
-    }
-
-    private suspend fun verifyAndPersistDuskProject(
-        convId: String,
-        projectId: String,
-        buildJobId: String,
-        preparedAssistantMsgId: String,
-        citations: List<GroundingCitation>,
-        activeModel: CatalogModel,
-        activeAdapter: com.example.ai.ProviderAdapter,
-        systemPrompt: String,
-        toolsSchemaString: String?,
-        isPlanRun: Boolean,
-        reasoningAcc: StringBuilder,
-        accumulatedToolConfirmations: MutableList<com.example.engine.AioToolInvocation>,
-        turnCheckpointId: String,
-        executionProfile: com.example.ai.ModelExecutionProfile,
-        convTitle: String?,
-        allExistingDev: List<com.example.data.local.DevFileEntity>,
-        targetWorkspaceId: String,
-        savedNow: Long
-    ) {
-        val devDao = container.database.devFileDao()
-        val cpDao = container.database.creationCheckpointDao()
-        var compileFiles = container.aioSandboxVfs.readTextFilesForCompile(projectId)
-        if (compileFiles.isEmpty()) return
-
-        val vfsManifest = runCatching { container.aioSandboxVfs.readManifest(projectId) }.getOrNull()
-        var duskCompileReport = withContext(Dispatchers.Default) {
-            com.example.engine.DuskProjectCompiler.compileAndCheck(projectId, compileFiles)
-        }
-        var entryPath = vfsManifest?.entryPath?.takeIf { it.isNotBlank() && compileFiles.containsKey(it) }
-            ?: compileFiles.keys.firstOrNull { p ->
-                p.endsWith(".html", true) || p.endsWith(".htm", true) || p.endsWith(".aio", true)
-            }
-            ?: compileFiles.keys.firstOrNull().orEmpty()
-        var entryText = compileFiles[entryPath].orEmpty()
-        val projectTitle = vfsManifest?.title?.takeIf { it.isNotBlank() }
-            ?: convTitle?.takeIf { it.isNotBlank() && it != "New Chat" }
-            ?: entryPath.substringAfterLast('/').ifBlank { projectId }
-        val targetId = allExistingDev.firstOrNull { it.projectId == projectId }?.id
-            ?: "creation_${com.example.engine.CreationLibraryHelper.sha256Short(projectId)}"
-        var sourceHash = com.example.engine.CreationLibraryHelper.sha256Short(
-            compileFiles.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}:${it.value}" }
-        )
-
-        val isWebBundle = compileFiles.keys.any { p ->
-            p.endsWith(".html", true) || p.endsWith(".htm", true) || p.endsWith(".ts", true) || p.endsWith(".js", true)
-        }
-        var bundleResult = if (isWebBundle) {
-            runCatching {
-                val specs = compileFiles.entries.map { (p, txt) ->
-                    com.example.engine.ProjectFileSpec(
-                        path = p,
-                        language = com.example.engine.RepoMapBuilder.inferLanguage(p, txt),
-                        content = txt
-                    )
-                }
-                com.example.engine.ProjectAssetPackager.bundleSpecs(
-                    specs = specs,
-                    projectTitle = projectTitle,
-                    preferredEntryPath = entryPath
-                )
-            }.getOrNull()
-        } else null
-
-        var inspectReport = bundleResult?.project?.htmlContent?.takeIf { it.length >= 120 }?.let { compiledHtml ->
-            runCatching {
-                OffscreenCreationInspector.inspectAndCapture(
-                    context = container.appContext,
-                    compiledHtml = compiledHtml,
-                    contentHash = sourceHash,
-                    projectIdOrSlug = projectId
-                )
-            }.getOrNull()
-        }
-
-        // Bounded Diagnostic Critic Auto-Repair for multi-file Dusk WebGL / Canvas builds
-        val isWebGeminiMulti = activeModel.providerId == ProviderId.GEMINI &&
-            currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
-        if (!isPlanRun && !isWebGeminiMulti) {
-            var criticPass = 0
-            var criticVerdict = com.example.engine.TurnQualityGateCoordinator.evaluateMultiFileDuskProject(
-                projectId = projectId,
-                files = compileFiles,
-                duskReport = duskCompileReport,
-                inspectReport = inspectReport
-            )
-            while (!criticVerdict.passed && criticPass < executionProfile.maxCriticRepairPasses) {
-                criticPass++
-                _compactionNotice.value = "Fixing ${criticVerdict.blockingIssueCount} build/runtime issue(s) (pass $criticPass)…"
-                appendTimelineStep(reasoningAcc, "Auto-repair pass $criticPass: ${criticVerdict.blockingReasons.firstOrNull().orEmpty().take(90)}")
-                val repairMsg = com.example.engine.TurnQualityGateCoordinator.buildMultiFileRepairPrompt(
-                    projectId = projectId,
-                    verdict = criticVerdict,
-                    profile = executionProfile
-                )
-                val criticOutcome = runAgenticToolLoop(
-                    convId = convId,
-                    projectId = projectId,
-                    preparedAssistantMsgId = preparedAssistantMsgId,
-                    initialContent = "",
-                    initialReasoning = "",
-                    initialCitations = citations,
-                    initialToolCalls = emptyList(),
-                    requestTurns = listOf(ChatTurn("user", repairMsg)),
-                    activeModel = activeModel,
-                    activeAdapter = activeAdapter,
-                    systemPrompt = systemPrompt,
-                    effectiveHighThinking = false,
-                    toolsSchemaString = toolsSchemaString,
-                    isCreationRequest = true,
-                    isPlanRun = false,
-                    isApprovedPlanRun = false,
-                    reasoningAcc = reasoningAcc,
-                    accumulatedToolConfirmations = accumulatedToolConfirmations,
-                    allowAutoFallback = false,
-                    turnCheckpointId = turnCheckpointId
-                )
-                if (criticOutcome.patchedFilePaths.isEmpty()) break
-                compileFiles = container.aioSandboxVfs.readTextFilesForCompile(projectId)
-                duskCompileReport = withContext(Dispatchers.Default) {
-                    com.example.engine.DuskProjectCompiler.compileAndCheck(projectId, compileFiles, isExplicitUserRetry = true)
-                }
-                entryPath = vfsManifest?.entryPath?.takeIf { it.isNotBlank() && compileFiles.containsKey(it) }
-                    ?: compileFiles.keys.firstOrNull { p ->
-                        p.endsWith(".html", true) || p.endsWith(".htm", true) || p.endsWith(".aio", true)
-                    }
-                    ?: entryPath
-                entryText = compileFiles[entryPath].orEmpty()
-                sourceHash = com.example.engine.CreationLibraryHelper.sha256Short(
-                    compileFiles.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}:${it.value}" }
-                )
-                bundleResult = if (isWebBundle) {
-                    runCatching {
-                        val specs = compileFiles.entries.map { (p, txt) ->
-                            com.example.engine.ProjectFileSpec(
-                                path = p,
-                                language = com.example.engine.RepoMapBuilder.inferLanguage(p, txt),
-                                content = txt
-                            )
-                        }
-                        com.example.engine.ProjectAssetPackager.bundleSpecs(specs, projectTitle, preferredEntryPath = entryPath)
-                    }.getOrNull()
-                } else null
-                inspectReport = bundleResult?.project?.htmlContent?.takeIf { it.length >= 120 }?.let { compiledHtml ->
-                    runCatching {
-                        OffscreenCreationInspector.inspectAndCapture(
-                            context = container.appContext,
-                            compiledHtml = compiledHtml,
-                            contentHash = sourceHash,
-                            projectIdOrSlug = projectId
-                        )
-                    }.getOrNull()
-                }
-                criticVerdict = com.example.engine.TurnQualityGateCoordinator.evaluateMultiFileDuskProject(
-                    projectId = projectId,
-                    files = compileFiles,
-                    duskReport = duskCompileReport,
-                    inspectReport = inspectReport
-                )
-            }
-        }
-
-        val finalMultiVerdict = com.example.engine.TurnQualityGateCoordinator.evaluateMultiFileDuskProject(
-            projectId = projectId,
-            files = compileFiles,
-            duskReport = duskCompileReport,
-            inspectReport = inspectReport
-        )
-        if (turnCheckpointId.isNotBlank()) {
-            container.jamCheckpointCoordinator.markVerificationOutcome(
-                projectId = projectId,
-                checkpointId = turnCheckpointId,
-                passed = finalMultiVerdict.passed,
-                summary = finalMultiVerdict.summaryLine
-            )
-        }
-        val duskErrorCount = duskCompileReport.findings.count { it.severity == com.example.engine.FindingSeverity.ERROR }
-        val duskFailed = !finalMultiVerdict.passed
-        val thumbFile = inspectReport?.thumbFile
-
-        val fileTreeArr = JSONArray().apply {
-            compileFiles.entries.sortedBy { it.key }.forEach { (p, txt) ->
-                put(
-                    JSONObject().apply {
-                        put("path", p)
-                        put("lang", com.example.engine.RepoMapBuilder.inferLanguage(p, txt))
-                        put("lines", txt.lines().size)
-                        put("hash", com.example.engine.CreationLibraryHelper.sha256Short(txt))
-                    }
-                )
-            }
-        }
-
-        val existingDuskDev = allExistingDev.firstOrNull { it.projectId == projectId }
-        val effectiveSourceForDev = bundleResult?.project?.htmlContent?.takeIf { it.isNotBlank() } ?: entryText
-        val effectiveLang = com.example.engine.RepoMapBuilder.inferLanguage(entryPath, effectiveSourceForDev)
-        val nextVer = (cpDao.latestVersion(targetId) + 1).coerceAtLeast(existingDuskDev?.versionNumber ?: 1)
-
-        devDao.upsert(
-            com.example.data.local.DevFileEntity(
-                id = targetId,
-                workspaceId = existingDuskDev?.workspaceId ?: targetWorkspaceId,
-                path = entryPath.ifBlank { "$projectTitle.aio" },
-                language = effectiveLang,
-                content = effectiveSourceForDev,
-                updatedAtMillis = savedNow,
-                isStarred = existingDuskDev?.isStarred ?: false,
-                isPinned = existingDuskDev?.isPinned ?: false,
-                approvalState = if (duskFailed && existingDuskDev?.isStarred != true) "VERIFY_FAILED" else (existingDuskDev?.approvalState ?: "APPROVED"),
-                thumbnailPath = thumbFile?.absolutePath ?: existingDuskDev?.thumbnailPath.orEmpty(),
-                identityHash = sourceHash,
-                projectId = projectId,
-                versionNumber = nextVer,
-                fileTreeJson = fileTreeArr.toString()
-            )
-        )
-
-        container.aioSandboxVfs.writeDocFile(
-            projectId,
-            "WALKTHROUGH.md",
-            buildString {
-                append("# Verification Walkthrough — ").append(projectTitle).append("\n\n")
-                append("## Build Verification Status: ").append(if (duskFailed) "FAILED" else "PASSED").append("\n\n")
-                append("- Project Kind: ").append(duskCompileReport.projectKind).append("\n")
-                append("- Modular Files: ").append(compileFiles.size).append("\n")
-                append("- Entry Point: `").append(entryPath).append("`\n")
-                append("- Compiler Summary: ").append(duskCompileReport.toCompactSummary()).append("\n")
-                if (inspectReport != null) {
-                    val diag = inspectReport.diagnosticSummary()
-                    if (diag.isNotBlank()) {
-                        append("\n## Runtime WebView Check\n").append(diag).append("\n")
-                    } else {
-                        append("\n## Runtime WebView Check\nClean — zero JS errors, non-blank frame, responsive layout.\n")
-                    }
-                }
-            }
-        )
-
-        container.database.draftBuildDao().upsert(
-            com.example.data.local.DraftBuildEntity(
-                id = "draft_$targetId",
-                workspaceId = targetWorkspaceId,
-                projectId = projectId,
-                title = projectTitle,
-                creationType = duskCompileReport.projectKind,
-                status = if (duskFailed) "VERIFY_FAILED" else "READY_UNAPPROVED",
-                entryPath = entryPath,
-                rawSource = effectiveSourceForDev,
-                versionHash = sourceHash,
-                issueCount = duskErrorCount,
-                linkedCreationId = targetId
-            )
-        )
-        container.database.creationRegistryDao().upsert(
-            com.example.data.local.CreationRegistryEntity(
-                creationId = targetId,
-                projectId = projectId,
-                title = projectTitle,
-                relativeFilePath = entryPath,
-                entryPath = entryPath,
-                sourceHash = sourceHash,
-                updatedAtMillis = savedNow
-            )
-        )
-        container.database.chatTaskRecordDao().upsert(
-            com.example.data.local.ChatTaskRecordEntity(
-                conversationId = convId,
-                currentRequest = projectTitle,
-                lastGoodSnapshotHash = sourceHash,
-                status = if (duskFailed) "BLOCKED" else "COMPLETED",
-                activeCreationId = targetId,
-                updatedAtMillis = savedNow
-            )
-        )
-        if (buildJobId.isNotBlank()) {
-            container.cloudRuntimeSyncRepository.recordBuildProgress(
-                projectId = projectId,
-                jobId = buildJobId,
-                status = if (duskFailed) "VERIFY_FAILED" else "COMPLETED",
-                currentPhase = "CHECK",
-                focusingOn = if (duskFailed) "Verify Failed — $duskErrorCount issue(s)" else "Verified (${compileFiles.size} files)",
-                progressPercent = if (duskFailed) 95 else 100,
-                issueCount = duskErrorCount,
-                activeVersionHash = sourceHash
-            )
-        }
-    }
-
-    private fun deriveConversationTitleIfAuto(
-        currentTitle: String,
-        userPrompt: String,
-        creationTitle: String?,
-        assistantContent: String
-    ): String {
-        val cleanCur = currentTitle.trim()
-        val isAutoPlaceholder = cleanCur.isBlank() ||
-            cleanCur.equals("New Chat", ignoreCase = true) ||
-            cleanCur.equals("Multimodal Thread", ignoreCase = true) ||
-            userPrompt.trim().startsWith(cleanCur.removeSuffix("…"), ignoreCase = true)
-        if (!isAutoPlaceholder) return currentTitle
-
-        val explicitCreation = creationTitle?.trim()?.takeIf { it.length in 3..42 }
-        if (explicitCreation != null) return explicitCreation
-
-        val heading = Regex("""(?m)^#{1,3}\s+([^\n]{3,42})$""")
-            .find(assistantContent)?.groupValues?.getOrNull(1)
-            ?.replace(Regex("""[*_`#]+"""), "")
-            ?.trim()
-            ?.takeIf { it.length in 3..42 && !it.startsWith("Step ", ignoreCase = true) }
-        if (heading != null) return heading
-
-        val stopWords = setOf(
-            "the", "a", "an", "and", "or", "for", "with", "to", "of", "in", "on", "me", "my",
-            "build", "create", "make", "please", "can", "you", "help", "write"
-        )
-        val words = userPrompt.replace(Regex("""```[\s\S]*?```"""), " ")
-            .replace(Regex("""[^a-zA-Z0-9\s'-]"""), " ")
-            .split(Regex("""\s+"""))
-            .filter { it.length >= 2 }
-        val keywords = words.filterNot { it.lowercase() in stopWords }.ifEmpty { words }.take(5)
-        val derived = keywords.joinToString(" ") { w ->
-            w.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-        }.trim().take(42)
-        return derived.ifBlank { cleanCur.ifBlank { "AIO Session" } }
-    }
-
-    private fun appendSupplementalTurn(
-        turns: List<ChatTurn>,
-        activeCreation: ActiveCreationSource?,
-        webContextBlock: String
-    ): List<ChatTurn> {
-        if (turns.isEmpty()) return turns
-        val parts = buildList {
-            if (activeCreation != null) add(CreationSourceTracker.buildFullSourceEditInstruction(activeCreation))
-            if (webContextBlock.isNotBlank()) add(webContextBlock)
-        }
-        if (parts.isEmpty()) return turns
-        val mutable = turns.toMutableList()
-        val last = mutable.last()
-        mutable[mutable.lastIndex] = last.copy(content = parts.joinToString("\n\n") + "\n\n" + last.content)
-        return mutable
-    }
-
-    private fun mergeCitations(
-        primary: List<GroundingCitation>,
-        secondary: List<GroundingCitation>
-    ): List<GroundingCitation> {
-        if (primary.isEmpty()) return secondary
-        if (secondary.isEmpty()) return primary
-        val map = linkedMapOf<String, GroundingCitation>()
-        primary.forEach { map.putIfAbsent(it.url, it) }
-        secondary.forEach { map.putIfAbsent(it.url, it) }
-        return map.values.toList()
-    }
-
-    private fun toolSchemaPromptSuffix(
-        compactForVoice: Boolean = false,
-        includeCreationCatalog: Boolean = !compactForVoice,
-        includeDeviceActions: Boolean = true
-    ): String = buildString {
-        if (includeDeviceActions) {
-            append("\n\nReal Android Device Actions (emit inside ```aio-action {JSON}``` whenever relevant): ")
-            append("{\"type\":\"play_music\",\"query\":\"song or playlist\",\"artist\":\"optional\",\"app\":\"optional e.g. Spotify|YouTube Music\"}, ")
-            append("{\"type\":\"media_control\",\"command\":\"play|pause|toggle|next|previous|stop\"}, ")
-            append("{\"type\":\"open_app\",\"app\":\"Spotify\"}, ")
-            append("{\"type\":\"open_app_settings\",\"app\":\"App Name\"} (opens App Info for Force Stop/Clear Cache), ")
-            append("{\"type\":\"open_play_store\",\"app\":\"App Name\"} (check crash-fix updates), ")
-            append("{\"type\":\"device_diagnostics\"} (live RAM/storage/battery/thermal card), ")
-            append("{\"type\":\"open_settings\",\"section\":\"wifi|bluetooth|battery|storage|display|sound|notifications|apps|location|main\"}, ")
-            append("{\"type\":\"search_web\",\"query\":\"...\"}, ")
-            append("{\"type\":\"search_youtube\",\"query\":\"...\"}, ")
-            append("{\"type\":\"open_url\",\"url\":\"https://...\"}, ")
-            append("{\"type\":\"navigate_maps\",\"destination\":\"...\"}, ")
-            append("{\"type\":\"set_alarm\",\"hour\":7,\"minute\":30,\"message\":\"\"}, ")
-            append("{\"type\":\"set_timer\",\"seconds\":300,\"message\":\"\"}, ")
-            append("{\"type\":\"add_calendar_event\",\"title\":\"\",\"startIso\":\"2026-12-06T10:00\",\"durationMinutes\":60,\"location\":\"\"}, ")
-            append("{\"type\":\"send_email\",\"to\":\"\",\"subject\":\"\",\"body\":\"\"}, ")
-            append("{\"type\":\"draft_sms\",\"to\":\"\",\"body\":\"\"}, ")
-            append("{\"type\":\"dial\",\"number\":\"\"}, ")
-            append("{\"type\":\"flashlight\",\"state\":\"on|off|toggle\"}, ")
-            append("{\"type\":\"volume\",\"direction\":\"up|down|mute|unmute\"}, ")
-            append("{\"type\":\"copy_text\",\"text\":\"\"}, ")
-            append("{\"type\":\"share_text\",\"text\":\"\"}.")
-        }
-        if (!compactForVoice && includeCreationCatalog) {
-            append("\nWidgets: Checklist ```aio-widget {\"type\":\"checklist\",\"title\":\"\",\"items\":[\"\"]}```, Flashcards ```aio-widget {\"type\":\"flashcards\",\"title\":\"\",\"cards\":[{\"front\":\"\",\"back\":\"\"}]}```.")
-            append("\n\n")
-            val dm = container.appContext.resources.displayMetrics
-            val dpr = dm.density.coerceAtLeast(1f)
-            val wCss = (dm.widthPixels / dpr).toInt().coerceAtLeast(320)
-            val hCss = (dm.heightPixels / dpr).toInt().coerceAtLeast(480)
-            val shortSide = minOf(wCss, hCss)
-            val longSide = maxOf(wCss, hCss)
-            val orient = if (wCss >= hCss) "landscape" else "portrait"
-            val dprLabel = String.format(java.util.Locale.US, "%.2f", dpr)
-            val viewportHint = "${shortSide}x${longSide} CSS px portrait (${longSide}x${shortSide} landscape), DPR $dprLabel, currently $orient"
-            append(com.example.engine.AioCreationCatalog.creationPrompt(viewportHint))
-        }
-    }
 
     private fun resolveEffectiveModel(
         catalog: List<CatalogModel>,

@@ -1,10 +1,10 @@
 <resources>
     <string name="app_name">AIO Mobile</string>
-    <string name="tagline_intelligence_workstation">Unified AI Workspace &amp; Creation Studio</string>
-    <string name="aio_clarity_notice">Unified AI engineering workstation for multi-file WebGL builds, voice control, and autonomous workflows.</string>
-    <string name="cd_aio_banner">AIO Mobile orbital emblem</string>
+    <string name="tagline_intelligence_workstation">Engineering Studio for Systems &amp; Multi-File Artifacts</string>
+    <string name="aio_clarity_notice">An editorial engineering workbench for complex multi-file software, WebGL systems, and verifiable artifacts.</string>
+    <string name="cd_aio_banner">AIO emblem</string>
     <string name="cd_open_drawer">Open navigation drawer</string>
-    <string name="cd_pick_model">Select AIO intelligence tier</string>
+    <string name="cd_pick_model">Select model tier</string>
     <string name="cd_attach_image">Attach photo or image</string>
     <string name="cd_attach_video">Attach video clip</string>
     <string name="cd_attach_document">Attach code or text document</string>
@@ -33,7 +33,7 @@
     <string name="offline_tool_blocked">Reconnect to internet to run this cloud action.</string>
     <string name="remote_compute_title">Cloud Workspace &amp; Codespaces</string>
     <string name="onboarding_signin_headline">Welcome to AIO</string>
-    <string name="onboarding_signin_subtitle">Production-grade mobile AI workstation for code, WebGL engines, live voice, and cloud deployment.</string>
+    <string name="onboarding_signin_subtitle">A quiet, serious studio for software architecture, WebGL engines, and multi-file project execution.</string>
     <string name="onboarding_signin_cta">Continue with Google</string>
     <string name="onboarding_signin_local">Continue without signing in</string>
     <string name="chat_signin_pill">Sign in</string>
