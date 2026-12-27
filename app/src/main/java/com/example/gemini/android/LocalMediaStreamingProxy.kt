@@ -63,6 +63,8 @@ class LocalMediaStreamingProxy(
 
     private val durableRefsLock = Any()
     private val durableRefs = LinkedHashMap<String, RegisteredMedia>()
+    private val durableTokens = LinkedHashMap<String, String>() // token -> "$accountId::$mediaId"
+    private var lastDurableRefsModified = -1L
 
     private val serverLock = Any()
     private val executor = Executors.newCachedThreadPool { r ->
@@ -100,57 +102,107 @@ class LocalMediaStreamingProxy(
         return "aio-media-ref://$acc/$mid"
     }
 
+    /**
+     * Re-binds a dead/cross-process `http://127.0.0.1:<oldPort>/stream/<token>`, `http://localhost:...`,
+     * or `aio-media-ref://` URI from markdown onto the current process's active proxy server.
+     */
+    fun resolvePlayableUrlFromMarkdown(sourceUrl: String, accountIdHint: String = ""): String {
+        val trimmed = sourceUrl.trim()
+        if (trimmed.isEmpty()) return trimmed
+        if (trimmed.startsWith("aio-audio://") || trimmed.startsWith("aio-media://") ||
+            trimmed.startsWith("file://") || trimmed.startsWith("/")
+        ) {
+            return trimmed
+        }
+        val isLocal = isLoopbackProxyUrl(trimmed)
+        val isRef = trimmed.startsWith("aio-media-ref://")
+        if (!isLocal && !isRef) return trimmed
+
+        if (isLocal) {
+            val activePort = port
+            val urlPort = extractLoopbackPort(trimmed)
+            val token = extractStreamToken(trimmed)
+            if (activePort > 0 && urlPort == activePort && token.isNotBlank() && lookupRegisteredMedia(token) != null) {
+                return trimmed
+            }
+            val durable = if (token.isNotBlank()) findDurableByToken(token) else null
+            if (durable != null) {
+                return registerLiveToken(durable.accountId, durable.item, persistTokenMapping = false)
+            }
+        } else {
+            val durable = resolveDurableRef(trimmed)
+            if (durable != null) {
+                return registerLiveToken(durable.accountId, durable.item, persistTokenMapping = false)
+            }
+        }
+        return if (accountIdHint.isNotBlank() && isLocal) trimmed else trimmed
+    }
+
     /** Registers a media reference and returns a live localhost URL safe for players & WebViews. */
     fun registerPlayableUrl(accountId: String, item: GeminiMediaItem): String {
-        val effectiveAccount = accountId.ifBlank { "default" }
         if (item.url.startsWith("aio-audio://") || item.url.startsWith("aio-media://")) {
             return item.url
         }
 
-        // Handle stale localhost URLs from a prior process or durable aio-media-ref:// URIs.
+        // Handle stale localhost URLs from a prior/worker process or durable aio-media-ref:// URIs.
+        var resolvedAccount = accountId.trim()
         val resolvedItem: GeminiMediaItem = when {
             item.url.startsWith("aio-media-ref://") -> {
-                resolveDurableRef(item.url)?.item ?: item
+                val dur = resolveDurableRef(item.url)
+                if (dur != null) {
+                    if (resolvedAccount.isBlank()) resolvedAccount = dur.accountId
+                    dur.item
+                } else item
             }
-            item.url.startsWith("http://127.0.0.1:") -> {
+            isLoopbackProxyUrl(item.url) -> {
                 val activePort = port
-                val urlPort = item.url.substringAfter("http://127.0.0.1:").substringBefore('/').toIntOrNull()
-                val token = item.url.substringAfter("/stream/", "").substringBefore('?').substringBefore('#').trim()
+                val urlPort = extractLoopbackPort(item.url)
+                val token = extractStreamToken(item.url)
                 val existing = if (token.isNotBlank()) lookupRegisteredMedia(token) else null
                 if (activePort > 0 && urlPort == activePort && existing != null) {
                     return item.url
                 }
-                val fromDurable = findDurableEntry(effectiveAccount, item.id)
-                fromDurable?.item ?: item
+                val fromToken = if (token.isNotBlank()) findDurableByToken(token) else null
+                val fromDurable = fromToken ?: findDurableEntryAnyAccount(resolvedAccount, item.id)
+                if (fromDurable != null) {
+                    if (resolvedAccount.isBlank()) resolvedAccount = fromDurable.accountId
+                    fromDurable.item
+                } else item
             }
             else -> item
         }
+        val effectiveAccount = resolvedAccount.ifBlank { "default" }
 
-        if (resolvedItem.url.startsWith("http://127.0.0.1:")) {
-            // Prior port is dead and we only have cached disk data or dead URL — still bind to current port if cached exists.
+        if (isLoopbackProxyUrl(resolvedItem.url)) {
             val cached = accountCacheFile(effectiveAccount, resolvedItem.id)
             if (!cached.exists() || cached.length() <= 0L) {
-                // Nothing cached on disk and URL points to dead localhost port
-                val durableFallback = findDurableEntry(effectiveAccount, resolvedItem.id)
-                if (durableFallback != null && !durableFallback.item.url.startsWith("http://127.0.0.1:")) {
-                    return registerLiveToken(effectiveAccount, durableFallback.item)
+                val durableFallback = findDurableEntryAnyAccount(effectiveAccount, resolvedItem.id)
+                if (durableFallback != null && !isLoopbackProxyUrl(durableFallback.item.url)) {
+                    return registerLiveToken(durableFallback.accountId, durableFallback.item)
                 }
             }
         }
 
-        if (!resolvedItem.url.startsWith("http://127.0.0.1:") && !resolvedItem.url.startsWith("aio-media-ref://")) {
+        if (!isLoopbackProxyUrl(resolvedItem.url) && !resolvedItem.url.startsWith("aio-media-ref://")) {
             persistDurableEntry(effectiveAccount, resolvedItem)
         }
         return registerLiveToken(effectiveAccount, resolvedItem)
     }
 
-    private fun registerLiveToken(accountId: String, item: GeminiMediaItem): String {
+    private fun registerLiveToken(
+        accountId: String,
+        item: GeminiMediaItem,
+        persistTokenMapping: Boolean = true
+    ): String {
         val currentPort = ensureStarted()
         val token = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         synchronized(registryLock) {
             pruneExpiredLocked(now)
             registry[token] = RegisteredMedia(accountId, item, now)
+        }
+        if (persistTokenMapping && !isLoopbackProxyUrl(item.url) && !item.url.startsWith("aio-media-ref://")) {
+            persistTokenMapping(token, "$accountId::${item.id}")
         }
         return "http://127.0.0.1:$currentPort/stream/$token"
     }
@@ -233,13 +285,11 @@ class LocalMediaStreamingProxy(
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             targetDir.mkdirs()
-            val token = if (item.url.contains("/stream/")) {
-                item.url.substringAfter("/stream/").substringBefore('?').substringBefore('#').trim()
-            } else ""
+            val token = extractStreamToken(item.url)
             val reg = when {
-                token.isNotBlank() -> lookupRegisteredMedia(token)
+                token.isNotBlank() -> lookupRegisteredMedia(token) ?: findDurableByToken(token)
                 item.url.startsWith("aio-media-ref://") -> resolveDurableRef(item.url)
-                else -> findDurableEntry(accountId.ifBlank { "default" }, item.id)
+                else -> findDurableEntryAnyAccount(accountId.trim(), item.id)
             }
             val effectiveItem = reg?.item ?: item
             val effectiveAccountId = (reg?.accountId?.takeIf { it.isNotBlank() } ?: accountId).ifBlank { "default" }
@@ -651,6 +701,7 @@ class LocalMediaStreamingProxy(
     private fun persistDurableEntry(accountId: String, item: GeminiMediaItem) {
         val key = "$accountId::${item.id}"
         synchronized(durableRefsLock) {
+            ensureDurableRefsFreshLocked()
             if (durableRefs.size >= MAX_DURABLE_REFS && !durableRefs.containsKey(key)) {
                 val oldestKey = durableRefs.keys.firstOrNull()
                 if (oldestKey != null) durableRefs.remove(oldestKey)
@@ -660,9 +711,43 @@ class LocalMediaStreamingProxy(
         }
     }
 
+    private fun persistTokenMapping(token: String, refKey: String) {
+        if (token.isBlank() || refKey.isBlank()) return
+        synchronized(durableRefsLock) {
+            ensureDurableRefsFreshLocked()
+            if (durableTokens.size >= MAX_DURABLE_TOKENS && !durableTokens.containsKey(token)) {
+                val oldest = durableTokens.keys.firstOrNull()
+                if (oldest != null) durableTokens.remove(oldest)
+            }
+            durableTokens[token] = refKey
+            writeDurableRefsToDiskLocked()
+        }
+    }
+
     private fun findDurableEntry(accountId: String, mediaId: String): RegisteredMedia? {
         synchronized(durableRefsLock) {
+            ensureDurableRefsFreshLocked()
             return durableRefs["$accountId::$mediaId"]
+        }
+    }
+
+    private fun findDurableEntryAnyAccount(accountId: String, mediaId: String): RegisteredMedia? {
+        synchronized(durableRefsLock) {
+            ensureDurableRefsFreshLocked()
+            if (accountId.isNotBlank()) {
+                durableRefs["$accountId::$mediaId"]?.let { return it }
+            }
+            if (mediaId.isBlank()) return null
+            val suffix = "::$mediaId"
+            return durableRefs.entries.firstOrNull { it.key.endsWith(suffix) }?.value
+        }
+    }
+
+    private fun findDurableByToken(token: String): RegisteredMedia? {
+        synchronized(durableRefsLock) {
+            ensureDurableRefsFreshLocked()
+            val refKey = durableTokens[token] ?: return null
+            return durableRefs[refKey]
         }
     }
 
@@ -671,49 +756,78 @@ class LocalMediaStreamingProxy(
         val acc = Uri.decode(stripped.substringBefore('/'))
         val mid = Uri.decode(stripped.substringAfter('/', ""))
         if (acc.isBlank() || mid.isBlank()) return null
-        return findDurableEntry(acc, mid)
+        return findDurableEntry(acc, mid) ?: findDurableEntryAnyAccount("", mid)
+    }
+
+    private fun ensureDurableRefsFreshLocked() {
+        val curMod = if (durableRefsFile.exists()) durableRefsFile.lastModified() else -1L
+        if (curMod > 0L && curMod != lastDurableRefsModified) {
+            loadDurableRefsFromDiskLocked()
+        }
     }
 
     private fun loadDurableRefsFromDisk() {
         synchronized(durableRefsLock) {
-            if (!durableRefsFile.exists()) return
-            runCatching {
-                val root = JSONObject(durableRefsFile.readText(Charsets.UTF_8))
-                val keys = root.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    val obj = root.optJSONObject(k) ?: continue
-                    val acc = obj.optString("accountId").ifBlank { "default" }
-                    val id = obj.optString("id")
-                    val url = obj.optString("url")
-                    if (id.isNotBlank() && url.isNotBlank()) {
-                        val kind = runCatching { GeminiMediaKind.valueOf(obj.optString("kind", GeminiMediaKind.IMAGE.name)) }
-                            .getOrDefault(GeminiMediaKind.IMAGE)
-                        durableRefs[k] = RegisteredMedia(
-                            accountId = acc,
-                            item = GeminiMediaItem(
-                                id = id,
-                                kind = kind,
-                                url = url,
-                                title = obj.optString("title"),
-                                mimeType = obj.optString("mimeType"),
-                                coverArtUrl = obj.optString("coverArtUrl"),
-                                altText = obj.optString("altText")
-                            ),
-                            registeredAtMillis = obj.optLong("registeredAtMillis", System.currentTimeMillis())
-                        )
+            loadDurableRefsFromDiskLocked()
+        }
+    }
+
+    private fun loadDurableRefsFromDiskLocked() {
+        if (!durableRefsFile.exists()) return
+        runCatching {
+            val root = JSONObject(durableRefsFile.readText(Charsets.UTF_8))
+            val refsObj = root.optJSONObject("refs") ?: root
+            val tokensObj = root.optJSONObject("tokens")
+            val nextRefs = LinkedHashMap<String, RegisteredMedia>()
+            val keys = refsObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (k == "refs" || k == "tokens") continue
+                val obj = refsObj.optJSONObject(k) ?: continue
+                val acc = obj.optString("accountId").ifBlank { "default" }
+                val id = obj.optString("id")
+                val url = obj.optString("url")
+                if (id.isNotBlank() && url.isNotBlank()) {
+                    val kind = runCatching { GeminiMediaKind.valueOf(obj.optString("kind", GeminiMediaKind.IMAGE.name)) }
+                        .getOrDefault(GeminiMediaKind.IMAGE)
+                    nextRefs[k] = RegisteredMedia(
+                        accountId = acc,
+                        item = GeminiMediaItem(
+                            id = id,
+                            kind = kind,
+                            url = url,
+                            title = obj.optString("title"),
+                            mimeType = obj.optString("mimeType"),
+                            coverArtUrl = obj.optString("coverArtUrl"),
+                            altText = obj.optString("altText")
+                        ),
+                        registeredAtMillis = obj.optLong("registeredAtMillis", System.currentTimeMillis())
+                    )
+                }
+            }
+            durableRefs.clear()
+            durableRefs.putAll(nextRefs)
+            if (tokensObj != null) {
+                durableTokens.clear()
+                val tKeys = tokensObj.keys()
+                while (tKeys.hasNext()) {
+                    val tok = tKeys.next()
+                    val refKey = tokensObj.optString(tok, "")
+                    if (tok.isNotBlank() && refKey.isNotBlank()) {
+                        durableTokens[tok] = refKey
                     }
                 }
             }
+            lastDurableRefsModified = durableRefsFile.lastModified()
         }
     }
 
     private fun writeDurableRefsToDiskLocked() {
         runCatching {
             durableRefsFile.parentFile?.mkdirs()
-            val root = JSONObject()
+            val refsObj = JSONObject()
             durableRefs.forEach { (k, reg) ->
-                root.put(k, JSONObject().apply {
+                refsObj.put(k, JSONObject().apply {
                     put("accountId", reg.accountId)
                     put("id", reg.item.id)
                     put("kind", reg.item.kind.name)
@@ -725,13 +839,41 @@ class LocalMediaStreamingProxy(
                     put("registeredAtMillis", reg.registeredAtMillis)
                 })
             }
+            val tokensObj = JSONObject()
+            durableTokens.forEach { (tok, refKey) ->
+                tokensObj.put(tok, refKey)
+            }
+            val root = JSONObject().apply {
+                put("refs", refsObj)
+                put("tokens", tokensObj)
+            }
             val tmp = File(durableRefsFile.parentFile, "${durableRefsFile.name}.tmp")
             tmp.writeText(root.toString(), Charsets.UTF_8)
             if (!tmp.renameTo(durableRefsFile)) {
                 tmp.copyTo(durableRefsFile, overwrite = true)
                 tmp.delete()
             }
+            lastDurableRefsModified = durableRefsFile.lastModified()
         }
+    }
+
+    private fun isLoopbackProxyUrl(url: String): Boolean {
+        val low = url.trim().lowercase()
+        return low.startsWith("http://127.0.0.1:") || low.startsWith("http://localhost:")
+    }
+
+    private fun extractLoopbackPort(url: String): Int? {
+        val lower = url.trim().lowercase()
+        return when {
+            lower.startsWith("http://127.0.0.1:") -> url.substringAfter("http://127.0.0.1:").substringBefore('/').toIntOrNull()
+            lower.startsWith("http://localhost:") -> url.substringAfter("http://localhost:").substringBefore('/').toIntOrNull()
+            else -> null
+        }
+    }
+
+    private fun extractStreamToken(url: String): String {
+        if (!url.contains("/stream/")) return ""
+        return url.substringAfter("/stream/", "").substringBefore('?').substringBefore('#').trim()
     }
 
     private fun trimCacheTo(limitBytes: Long) {
@@ -761,6 +903,7 @@ class LocalMediaStreamingProxy(
     companion object {
         const val MAX_REGISTRY_ENTRIES = 256
         const val MAX_DURABLE_REFS = 256
+        const val MAX_DURABLE_TOKENS = 512
         const val TOKEN_TTL_MS = 2L * 60L * 60L * 1000L
         const val MAX_DATA_URI_DECODED_BYTES = 25L * 1024L * 1024L
 

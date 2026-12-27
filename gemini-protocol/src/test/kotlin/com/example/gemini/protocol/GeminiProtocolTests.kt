@@ -266,6 +266,42 @@ class GeminiProtocolTests {
         assertTrue(deep?.isLimitedTier == true)
     }
 
+    @Test
+    fun framedStreamParser_extractsJsonObjectRdGgMediaAndMarkdownUrlsBeforeSanitization() {
+        val parser = FramedStreamParser()
+        val frameInner = """[null,["c_obj1","r_obj1"],null,null,[["rc_01",["Here is your creation ![Sunset](https://lh3.googleusercontent.com/rd-gg-dl/poster_123.png) ready."],null,null,null,null,null,null,null,null,null,null,[null,{"url":"https://lh3.googleusercontent.com/rd-gg-dl/audio_track.mp3","title":"Neon Dawn","mimeType":"audio/mpeg"}]]]]"""
+        val wire = ")]}'\n" + wrapWrb(frameInner) + "\n"
+        val items = parser.feedChunk(wire) + parser.finish()
+        val media = (items.filterIsInstance<ParsedStreamItem.MediaFound>().map { it.item } + parser.currentMedia())
+            .distinctBy { it.url }
+
+        assertTrue(
+            "Expected rd-gg-dl image URL from cumulative text before sanitization, got $media",
+            media.any { it.url.contains("/rd-gg-dl/poster_123.png") && it.kind == GeminiMediaKind.IMAGE }
+        )
+        assertTrue(
+            "Expected JsonObject rd-gg-dl audio media item, got $media",
+            media.any { it.url.contains("/rd-gg-dl/audio_track.mp3") && it.title == "Neon Dawn" }
+        )
+        assertFalse(
+            "Sanitized display text must strip rd-gg-dl image placeholder",
+            parser.currentText().contains("rd-gg-dl/poster_123.png")
+        )
+    }
+
+    @Test
+    fun usagePageParser_chatHistoryPreservesRemoteMediaItems() {
+        val historyBatchInner = """[[[["c_hist1","r_h1"],null,[["Make me a poster"]],[[["rc_h1",["Generated your poster."],null,null,null,null,null,null,null,null,null,null,[null,[[["https://lh3.googleusercontent.com/gg/poster_hist.png","Space Poster"]]]]]]]]]]"""
+        val wire = ")]}'\n" + "[[\"wrb.fr\",\"hNvQHb\",\"" + historyBatchInner.replace("\\", "\\\\").replace("\"", "\\\"") + "\"]]\n"
+        val turns = UsagePageParser.parseChatHistoryBatchResponse(wire)
+        assertTrue(turns.any { it.isUser && it.text.contains("Make me a poster") })
+        val assistantTurn = turns.firstOrNull { !it.isUser }
+        assertNotNull(assistantTurn)
+        assertTrue(assistantTurn!!.text.contains("Generated your poster."))
+        assertEquals(1, assistantTurn.mediaItems.size)
+        assertTrue(assistantTurn.mediaItems.first().url.contains("/gg/poster_hist.png"))
+    }
+
     private fun wrapWrb(innerJson: String): String {
         val escaped = innerJson.replace("\\", "\\\\").replace("\"", "\\\"")
         return "[[\"wrb.fr\",null,\"$escaped\"]]"

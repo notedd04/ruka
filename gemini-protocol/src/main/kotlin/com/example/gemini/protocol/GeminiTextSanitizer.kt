@@ -9,7 +9,7 @@ import java.net.URLDecoder
 object GeminiTextSanitizer {
     // Markdown images or links wrapping internal Google plumbing/search/grounding URLs
     private val INTERNAL_MARKDOWN_MEDIA_REGEX = Regex(
-        """!?\s*\[[^\]]*]\(\s*https?://(?:(?:www|lh\d+|encrypted-tbn\d*|fonts|accounts|support|policies|myaccount|play|maps|consent)\.)?(?:googleusercontent\.com/(?:[a-z0-9_]+_content|immersive_entry_chip|profile/picture|gg-dl|gg|aida|a/)[^\s)]*|google\.[a-z.]+/(?:search|maps|imgres|aclk)[^\s)]*|vertexaisearch\.cloud\.google\.com/[^\s)]*|gstatic\.com/[^\s)]*|maps\.app\.goo\.gl/[^\s)]*)\s*\)""",
+        """!?\s*\[[^\]]*]\(\s*https?://(?:(?:www|lh\d+|encrypted-tbn\d*|fonts|accounts|support|policies|myaccount|play|maps|consent)\.)?(?:googleusercontent\.com/(?:[a-z0-9_]+_content|immersive_entry_chip|profile/picture|rd-gg-dl|rd-gg|gg-dl|gg|aida|a/)[^\s)]*|google\.[a-z.]+/(?:search|maps|imgres|aclk)[^\s)]*|vertexaisearch\.cloud\.google\.com/[^\s)]*|gstatic\.com/[^\s)]*|maps\.app\.goo\.gl/[^\s)]*)\s*\)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -21,7 +21,7 @@ object GeminiTextSanitizer {
 
     // Any bare internal googleusercontent.com placeholder, Google search, vertexaisearch, or gstatic URL
     private val INTERNAL_BARE_PLACEHOLDER_REGEX = Regex(
-        """https?://(?:(?:www|lh\d+|encrypted-tbn\d*|fonts|accounts|support|policies|consent)\.)?(?:googleusercontent\.com/(?:[a-z0-9_]+_content|immersive_entry_chip|profile/picture|gg-dl|gg/|aida|a/)[^\s\)\]>,"']*|google\.[a-z.]+/(?:search\?|maps\?|imgres\?|aclk\?)[^\s\)\]>,"']*|vertexaisearch\.cloud\.google\.com/[^\s\)\]>,"']*|encrypted-tbn\d*\.gstatic\.com/[^\s\)\]>,"']*|gstatic\.com/images/[^\s\)\]>,"']*)""",
+        """https?://(?:(?:www|lh\d+|encrypted-tbn\d*|fonts|accounts|support|policies|consent)\.)?(?:googleusercontent\.com/(?:[a-z0-9_]+_content|immersive_entry_chip|profile/picture|rd-gg-dl|rd-gg|gg-dl|gg/|aida|a/)[^\s\)\]>,"']*|google\.[a-z.]+/(?:search\?|maps\?|imgres\?|aclk\?)[^\s\)\]>,"']*|vertexaisearch\.cloud\.google\.com/[^\s\)\]>,"']*|encrypted-tbn\d*\.gstatic\.com/[^\s\)\]>,"']*|gstatic\.com/images/[^\s\)\]>,"']*)""",
         RegexOption.IGNORE_CASE
     )
 

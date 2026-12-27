@@ -73,6 +73,7 @@ class UnifiedGeminiProviderAdapter(
         val isWeb = prefs.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
 
         if (isWeb) {
+            webSessionVault.refreshFromDisk()
             val accounts = webSessionVault.listAccounts()
             val healthyAccounts = accounts.filter {
                 it.isHealthyForUse && webSessionVault.hasCookies(it.id)
@@ -114,6 +115,7 @@ class UnifiedGeminiProviderAdapter(
             val isWeb = prefs.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
 
             if (isWeb) {
+                webSessionVault.refreshFromDisk()
                 val accounts = webSessionVault.listAccounts()
                 val healthyAccounts = accounts.filter {
                     it.isHealthyForUse && webSessionVault.hasCookies(it.id)
@@ -198,6 +200,7 @@ class UnifiedGeminiProviderAdapter(
             return@channelFlow
         }
 
+        webSessionVault.refreshFromDisk()
         val allAccounts = webSessionVault.listAccounts()
         val healthyAccount = allAccounts.firstOrNull { it.id == prefs.activeWebAccountId && it.isHealthyForUse && webSessionVault.hasCookies(it.id) }
             ?: allAccounts.firstOrNull { it.isHealthyForUse && webSessionVault.hasCookies(it.id) }

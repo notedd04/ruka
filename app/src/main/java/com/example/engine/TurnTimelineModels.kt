@@ -131,7 +131,7 @@ object TurnTimelineCodec {
                                     mapOf(
                                         "t" to JsonPrimitive("p"),
                                         "id" to JsonPrimitive(seg.id),
-                                        "x" to JsonPrimitive(trimmed.take(12_000))
+                                        "x" to JsonPrimitive(trimmed.take(120_000))
                                     )
                                 )
                             )
@@ -410,6 +410,39 @@ class TurnTimelineBuilder {
             isActive = true,
             steps = listOf(TurnActivityStep(label = clean.take(96), detail = clean.take(240), status = "active"))
         )
+        segments.toList()
+    }
+
+    /**
+     * Synchronizes the final verified/repaired assistant output into the trailing prose segment
+     * so saved `TURN_SEGMENTS_JSON` never lags behind `MessageEntity.content`.
+     */
+    fun replaceFinalProse(finalText: String): List<TurnSegment> = synchronized(lock) {
+        val clean = finalText.trim()
+        if (clean.isEmpty()) return@synchronized segments.toList()
+        // Seal any active thinking/tool step first
+        for (i in segments.indices) {
+            val seg = segments[i]
+            if (seg is TurnSegment.Activity && (seg.isActive || seg.steps.any { it.status == "active" })) {
+                val doneLabel = if (seg.label == seg.verb.active) seg.verb.past else seg.label
+                segments[i] = seg.copy(
+                    label = doneLabel,
+                    isActive = false,
+                    steps = seg.steps.map { if (it.status == "active") it.copy(status = "done") else it }
+                )
+            }
+        }
+        val lastIdx = segments.lastIndex
+        if (lastIdx >= 0 && segments[lastIdx] is TurnSegment.Prose) {
+            val prev = segments[lastIdx] as TurnSegment.Prose
+            segments[lastIdx] = prev.copy(text = clean)
+            currentProseId = prev.id
+        } else {
+            val id = "seg_${++seq}"
+            currentProseId = id
+            segments += TurnSegment.Prose(id = id, text = clean)
+        }
+        currentThinkingId = null
         segments.toList()
     }
 

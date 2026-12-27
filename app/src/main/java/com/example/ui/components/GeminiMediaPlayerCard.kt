@@ -77,10 +77,16 @@ fun GeminiMediaPlayerCard(
     var retryNonce by remember { mutableIntStateOf(0) }
 
     val proxiedUrl = remember(accountId, item.url, retryNonce) {
-        if (accountId.isNotBlank() && item.url.startsWith("https://")) {
+        val u = item.url
+        val needsProxy = u.startsWith("https://") ||
+            u.startsWith("aio-media-ref://") ||
+            u.startsWith("http://127.0.0.1:") ||
+            u.startsWith("http://localhost:") ||
+            u.startsWith("data:")
+        if (needsProxy) {
             container.localMediaProxy.registerPlayableUrl(accountId, item)
         } else {
-            item.url
+            u
         }
     }
 
@@ -368,10 +374,16 @@ fun GeminiMediaPlayerCard(
                         retryNonce = nextNonce
                         releasePlayer()
                         audioFailed = false
-                        if (accountId.isNotBlank() && item.url.startsWith("https://")) {
+                        val u = item.url
+                        val needsProxy = u.startsWith("https://") ||
+                            u.startsWith("aio-media-ref://") ||
+                            u.startsWith("http://127.0.0.1:") ||
+                            u.startsWith("http://localhost:") ||
+                            u.startsWith("data:")
+                        if (needsProxy) {
                             container.localMediaProxy.registerPlayableUrl(accountId, item)
                         } else {
-                            item.url
+                            u
                         }
                     } else {
                         proxiedUrl

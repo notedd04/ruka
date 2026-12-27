@@ -376,7 +376,8 @@ class UserPreferencesStore(context: Context) {
 
     private suspend inline fun editStore(crossinline block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
         val activeStore = store ?: return
-        activeStore.edit { block(it) }
+        val updated = activeStore.edit { block(it) }
+        writeSnapshot(mapPreferences(updated))
     }
 
     suspend fun setTheme(theme: ThemePreference) {

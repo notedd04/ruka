@@ -1533,9 +1533,43 @@ fun ChatScreen(
                                         com.example.ai.PromptInjectionBuilder.stripPlanBlocks(msg.content)
                                     )
                                 }
+                                val mediaItems = remember(msg.citationsJson) {
+                                    com.example.ui.components.parseMediaItemsJson(msg.citationsJson)
+                                }
+                                val mediaUrlsSet = remember(mediaItems) {
+                                    mediaItems.mapTo(HashSet()) { it.url }
+                                }
+                                val dedupedDisplayContent = remember(displayContent, mediaUrlsSet) {
+                                    if (mediaUrlsSet.isEmpty()) displayContent
+                                    else {
+                                        val lines = displayContent.lines().filterNot { line ->
+                                            val t = line.trim()
+                                            t.isNotEmpty() && mediaUrlsSet.any { u ->
+                                                t.contains("($u)") && (t.startsWith("![") || t.startsWith("[Music:") ||
+                                                    t.startsWith("[Audio:") || t.startsWith("[Podcast:") || t.startsWith("[Video:"))
+                                            }
+                                        }
+                                        lines.joinToString("\n").replace(Regex("""\n{3,}"""), "\n\n").trim()
+                                    }
+                                }
+                                val dedupedSavedSegments = remember(savedSegments, mediaUrlsSet) {
+                                    if (mediaUrlsSet.isEmpty()) savedSegments
+                                    else savedSegments.mapNotNull { seg ->
+                                        if (seg is TurnSegment.Prose) {
+                                            val cleaned = seg.text.lines().filterNot { line ->
+                                                val t = line.trim()
+                                                t.isNotEmpty() && mediaUrlsSet.any { u ->
+                                                    t.contains("($u)") && (t.startsWith("![") || t.startsWith("[Music:") ||
+                                                        t.startsWith("[Audio:") || t.startsWith("[Podcast:") || t.startsWith("[Video:"))
+                                                }
+                                            }.joinToString("\n").replace(Regex("""\n{3,}"""), "\n\n").trim()
+                                            if (cleaned.isBlank()) null else seg.copy(text = cleaned)
+                                        } else seg
+                                    }
+                                }
                                 if (useInterleavedSaved) {
                                     InterleavedTurnContent(
-                                        segments = savedSegments,
+                                        segments = dedupedSavedSegments,
                                         isStreaming = false,
                                         foldLongReplies = !isPlanMessage,
                                         starredCreationIds = starredCreationIds,
@@ -1566,23 +1600,22 @@ fun ChatScreen(
                                             } else null
                                         )
                                     }
-                                    MarkdownMessageContent(
-                                        markdown = displayContent,
-                                        isStreaming = false,
-                                        foldLongReplies = !isPlanMessage,
-                                        starredCreationIds = starredCreationIds,
-                                        onToggleStarCreation = onToggleStarCreation,
-                                        onOpenArkInStudio = onOpenArkInStudio,
-                                        onOpenDuskFile = onOpenDuskFile,
-                                        onSendFollowUp = onSendMessage,
-                                        hideInlineDeviceActionCards = messageTools.isNotEmpty(),
-                                        audioPlaybackState = audioPlaybackState,
-                                        onTogglePlayAudio = onTogglePlayAudio,
-                                        onSeekAudio = onSeekAudio
-                                    )
-                                }
-                                val mediaItems = remember(msg.citationsJson) {
-                                    com.example.ui.components.parseMediaItemsJson(msg.citationsJson)
+                                    if (dedupedDisplayContent.isNotBlank() || mediaItems.isEmpty()) {
+                                        MarkdownMessageContent(
+                                            markdown = dedupedDisplayContent,
+                                            isStreaming = false,
+                                            foldLongReplies = !isPlanMessage,
+                                            starredCreationIds = starredCreationIds,
+                                            onToggleStarCreation = onToggleStarCreation,
+                                            onOpenArkInStudio = onOpenArkInStudio,
+                                            onOpenDuskFile = onOpenDuskFile,
+                                            onSendFollowUp = onSendMessage,
+                                            hideInlineDeviceActionCards = messageTools.isNotEmpty(),
+                                            audioPlaybackState = audioPlaybackState,
+                                            onTogglePlayAudio = onTogglePlayAudio,
+                                            onSeekAudio = onSeekAudio
+                                        )
+                                    }
                                 }
                                 mediaItems.forEach { mediaItem ->
                                     com.example.ui.components.GeminiMediaPlayerCard(

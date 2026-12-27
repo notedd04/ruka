@@ -226,7 +226,8 @@ data class RemoteChatTurn(
     val isUser: Boolean,
     val text: String,
     val responseId: String = "",
-    val choiceId: String = ""
+    val choiceId: String = "",
+    val mediaItems: List<GeminiMediaItem> = emptyList()
 )
 
 data class RemoteSkillSummary(

@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlin.coroutines.resume
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.security.KeyStore
 import java.security.SecureRandom
 import java.util.UUID
@@ -148,7 +150,10 @@ class WebSessionVault(
 ) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val vaultFile = File(appContext.filesDir, "aio_web_session_vault.json")
     private val lock = Any()
+    private val cachedBlobs = LinkedHashMap<String, String>()
+    private var lastVaultFileModified = -1L
 
     private val _accounts = MutableStateFlow<List<WebAccountRecord>>(emptyList())
     val accounts: StateFlow<List<WebAccountRecord>> = _accounts.asStateFlow()
@@ -164,20 +169,19 @@ class WebSessionVault(
 
     fun refreshFromDisk() {
         synchronized(lock) {
-            val raw = prefs.getString(KEY_ACCOUNTS_METADATA, "[]") ?: "[]"
-            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: JSONArray()
-            val list = buildList {
-                for (i in 0 until arr.length()) {
-                    arr.optJSONObject(i)?.let { parseRecord(it) }?.let { add(it) }
-                }
-            }
-            _accounts.value = list
+            loadFromDiskOrMigrateLocked(force = true)
         }
     }
 
-    fun listAccounts(): List<WebAccountRecord> = _accounts.value
+    fun listAccounts(): List<WebAccountRecord> = synchronized(lock) {
+        ensureFreshFromDiskLocked()
+        _accounts.value
+    }
 
-    fun findAccount(id: String): WebAccountRecord? = _accounts.value.firstOrNull { it.id == id }
+    fun findAccount(id: String): WebAccountRecord? = synchronized(lock) {
+        ensureFreshFromDiskLocked()
+        _accounts.value.firstOrNull { it.id == id }
+    }
 
     fun saveAccountWithCookies(
         existingId: String? = null,
@@ -192,12 +196,13 @@ class WebSessionVault(
         }
         val now = System.currentTimeMillis()
         synchronized(lock) {
+            ensureFreshFromDiskLocked()
             val current = _accounts.value.toMutableList()
             val targetId = existingId?.takeIf { it.isNotBlank() } ?: "wacct_${UUID.randomUUID().toString().take(8)}"
             val cleanLabel = label.trim().ifBlank { "Account ${current.size + 1}" }.take(40)
             val prev = current.firstOrNull { it.id == targetId }
 
-            storeEncryptedBlob(targetId, sanitizedHeader)
+            storeEncryptedBlobLocked(targetId, sanitizedHeader)
 
             val psidVal = extractCookieValue(sanitizedHeader, "__Secure-1PSID")
             val masked = "PSID ••••${psidVal.takeLast(4).ifBlank { "****" }}"
@@ -281,14 +286,15 @@ class WebSessionVault(
     fun mergeRotatedCookies(accountId: String, setCookiePairs: Map<String, String>) {
         if (setCookiePairs.isEmpty()) return
         synchronized(lock) {
-            val existing = getDecryptedCookieHeader(accountId).orEmpty()
+            ensureFreshFromDiskLocked()
+            val existing = getDecryptedCookieHeaderLocked(accountId).orEmpty()
             if (existing.isBlank()) return
             val map = parseCookiePairs(existing).toMutableMap()
             setCookiePairs.forEach { (k, v) ->
                 if (k.isNotBlank() && v.isNotBlank()) map[k.trim()] = v.trim()
             }
             val merged = map.entries.joinToString("; ") { "${it.key}=${it.value}" }
-            runCatching { storeEncryptedBlob(accountId, merged) }.onFailure {
+            runCatching { storeEncryptedBlobLocked(accountId, merged) }.onFailure {
                 android.util.Log.w("WebSessionVault", "Failed to persist rotated cookies cleanly: ${it.message}")
                 return
             }
@@ -311,7 +317,9 @@ class WebSessionVault(
     /** Disconnect clears session cookies & WebView CookieManager without deleting the account slot unless requested. */
     fun disconnectAccount(accountId: String) {
         synchronized(lock) {
-            prefs.edit().remove(blobKey(accountId)).apply()
+            ensureFreshFromDiskLocked()
+            cachedBlobs.remove(accountId)
+            prefs.edit().remove(blobKey(accountId)).commit()
             updateAccountLocked(accountId) {
                 it.copy(state = WebAccountState.NEEDS_REAUTH, maskedCookieHint = "Disconnected")
             }
@@ -321,7 +329,9 @@ class WebSessionVault(
 
     fun removeAccount(accountId: String) {
         synchronized(lock) {
-            prefs.edit().remove(blobKey(accountId)).apply()
+            ensureFreshFromDiskLocked()
+            cachedBlobs.remove(accountId)
+            prefs.edit().remove(blobKey(accountId)).commit()
             val updated = _accounts.value.filterNot { it.id == accountId }
             persistMetadataLocked(updated)
         }
@@ -330,6 +340,8 @@ class WebSessionVault(
 
     fun clearAllSessions() {
         synchronized(lock) {
+            ensureFreshFromDiskLocked()
+            cachedBlobs.clear()
             val editor = prefs.edit()
             prefs.all.keys.forEach { key ->
                 if (key.startsWith("blob_") || key == "_jvm_fb_key") {
@@ -342,8 +354,9 @@ class WebSessionVault(
             val arr = JSONArray()
             disconnected.forEach { arr.put(serializeRecord(it)) }
             editor.putString(KEY_ACCOUNTS_METADATA, arr.toString())
-            editor.apply()
+            editor.commit()
             _accounts.value = disconnected
+            writeVaultFileLocked(disconnected)
         }
         clearAppWebViewCookies()
     }
@@ -354,22 +367,41 @@ class WebSessionVault(
     /** Strictly for the transport / proxy layer — UI/ViewModels must never read this. */
     internal fun getDecryptedCookieHeader(accountId: String): String? {
         synchronized(lock) {
-            val packed = prefs.getString(blobKey(accountId), null) ?: return null
-            val decrypted = decryptString(packed)?.takeIf { it.isNotBlank() }
-            if (decrypted == null) {
-                prefs.edit().remove(blobKey(accountId)).apply()
-                updateAccountLocked(accountId) {
-                    if (it.state != WebAccountState.NEEDS_REAUTH) {
-                        it.copy(state = WebAccountState.NEEDS_REAUTH, maskedCookieHint = "Re-auth required")
-                    } else it
-                }
-            }
-            return decrypted
+            ensureFreshFromDiskLocked()
+            return getDecryptedCookieHeaderLocked(accountId)
         }
+    }
+
+    private fun getDecryptedCookieHeaderLocked(accountId: String): String? {
+        val prefsPacked = prefs.getString(blobKey(accountId), null)
+        // Reject & purge legacy non-Keystore blobs injected into SharedPreferences
+        if (prefsPacked != null && !prefsPacked.startsWith("ks1:")) {
+            cachedBlobs.remove(accountId)
+            prefs.edit().remove(blobKey(accountId)).commit()
+            updateAccountLocked(accountId) {
+                if (it.state != WebAccountState.NEEDS_REAUTH) {
+                    it.copy(state = WebAccountState.NEEDS_REAUTH, maskedCookieHint = "Re-auth required")
+                } else it
+            }
+            return null
+        }
+        val packed = cachedBlobs[accountId] ?: prefsPacked ?: return null
+        val decrypted = decryptString(packed)?.takeIf { it.isNotBlank() }
+        if (decrypted == null) {
+            cachedBlobs.remove(accountId)
+            prefs.edit().remove(blobKey(accountId)).commit()
+            updateAccountLocked(accountId) {
+                if (it.state != WebAccountState.NEEDS_REAUTH) {
+                    it.copy(state = WebAccountState.NEEDS_REAUTH, maskedCookieHint = "Re-auth required")
+                } else it
+            }
+        }
+        return decrypted
     }
 
     private fun updateAccount(accountId: String, transform: (WebAccountRecord) -> WebAccountRecord) {
         synchronized(lock) {
+            ensureFreshFromDiskLocked()
             updateAccountLocked(accountId, transform)
         }
     }
@@ -382,17 +414,108 @@ class WebSessionVault(
     private fun persistMetadataLocked(list: List<WebAccountRecord>) {
         val arr = JSONArray()
         list.forEach { arr.put(serializeRecord(it)) }
-        prefs.edit().putString(KEY_ACCOUNTS_METADATA, arr.toString()).apply()
+        prefs.edit().putString(KEY_ACCOUNTS_METADATA, arr.toString()).commit()
         _accounts.value = list
+        writeVaultFileLocked(list)
     }
 
-    private fun storeEncryptedBlob(accountId: String, cookieHeader: String) {
+    private fun storeEncryptedBlobLocked(accountId: String, cookieHeader: String) {
         val encrypted = encryptString(cookieHeader)
             ?: throw IllegalStateException("Android Keystore encryption unavailable; please sign in again.")
+        cachedBlobs[accountId] = encrypted
         prefs.edit()
             .remove("_jvm_fb_key")
             .putString(blobKey(accountId), encrypted)
-            .apply()
+            .commit()
+    }
+
+    private fun ensureFreshFromDiskLocked() {
+        val fileMod = if (vaultFile.exists()) vaultFile.lastModified() else -1L
+        if (fileMod > 0L && fileMod != lastVaultFileModified) {
+            loadFromDiskOrMigrateLocked(force = false)
+        }
+    }
+
+    private fun loadFromDiskOrMigrateLocked(force: Boolean) {
+        if (vaultFile.exists() && vaultFile.length() > 0L) {
+            val loaded = runCatching {
+                val root = JSONObject(vaultFile.readText(Charsets.UTF_8))
+                val arr = root.optJSONArray("accounts") ?: JSONArray()
+                val parsed = buildList {
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { parseRecord(it) }?.let { add(it) }
+                    }
+                }
+                val blobsObj = root.optJSONObject("blobs")
+                val newBlobs = LinkedHashMap<String, String>()
+                if (blobsObj != null) {
+                    val keys = blobsObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = blobsObj.optString(k, "")
+                        if (k.isNotBlank() && v.isNotBlank()) newBlobs[k] = v
+                    }
+                }
+                parsed to newBlobs
+            }.getOrNull()
+            if (loaded != null) {
+                cachedBlobs.clear()
+                cachedBlobs.putAll(loaded.second)
+                _accounts.value = loaded.first
+                lastVaultFileModified = vaultFile.lastModified()
+                return
+            }
+        }
+        if (force) {
+            val raw = prefs.getString(KEY_ACCOUNTS_METADATA, "[]") ?: "[]"
+            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: JSONArray()
+            val list = buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { parseRecord(it) }?.let { add(it) }
+                }
+            }
+            cachedBlobs.clear()
+            prefs.all.forEach { (k, v) ->
+                if (k.startsWith("blob_") && v is String && v.isNotBlank()) {
+                    cachedBlobs[k.removePrefix("blob_")] = v
+                }
+            }
+            _accounts.value = list
+            if (list.isNotEmpty() || cachedBlobs.isNotEmpty()) {
+                writeVaultFileLocked(list)
+            }
+        }
+    }
+
+    private fun writeVaultFileLocked(list: List<WebAccountRecord>) {
+        runCatching {
+            vaultFile.parentFile?.mkdirs()
+            val root = JSONObject().apply {
+                val arr = JSONArray()
+                list.forEach { arr.put(serializeRecord(it)) }
+                put("accounts", arr)
+                val blobsObj = JSONObject()
+                cachedBlobs.forEach { (k, v) -> blobsObj.put(k, v) }
+                put("blobs", blobsObj)
+            }
+            val tmp = File(vaultFile.parentFile, "${vaultFile.name}.tmp")
+            FileOutputStream(tmp).use { fos ->
+                fos.write(root.toString().toByteArray(Charsets.UTF_8))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            runCatching {
+                tmp.setReadable(false, false)
+                tmp.setReadable(true, true)
+                tmp.setWritable(false, false)
+                tmp.setWritable(true, true)
+            }
+            if (!tmp.renameTo(vaultFile)) {
+                tmp.copyTo(vaultFile, overwrite = true)
+                tmp.delete()
+            }
+            lastVaultFileModified = vaultFile.lastModified()
+        }
     }
 
     private fun blobKey(accountId: String): String = "blob_$accountId"

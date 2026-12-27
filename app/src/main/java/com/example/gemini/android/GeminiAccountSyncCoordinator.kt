@@ -113,15 +113,19 @@ class GeminiAccountSyncCoordinator(
             remoteTurns.forEachIndexed { idx, turn ->
                 val roleNorm = if (turn.isUser) "user" else "assistant"
                 val content = turn.text.trim()
-                if (content.isNotBlank()) {
-                    val fp = "$roleNorm:${content.take(120)}"
+                if (content.isNotBlank() || turn.mediaItems.isNotEmpty()) {
+                    val fp = "$roleNorm:${content.take(120)}:${turn.mediaItems.size}"
                     if (existingFingerprints.add(fp)) {
+                        val extrasJson = if (turn.mediaItems.isNotEmpty()) {
+                            com.example.ui.components.serializeMessageExtrasJson(emptyList(), turn.mediaItems)
+                        } else "[]"
                         messageDao.upsert(
                             MessageEntity(
                                 id = UUID.randomUUID().toString(),
                                 conversationId = localConversationId,
                                 role = roleNorm,
-                                content = content,
+                                content = content.ifBlank { "Generated media" },
+                                citationsJson = extrasJson,
                                 providerId = "gemini",
                                 modelId = syncedModelId,
                                 actualModelUsed = syncedModelId,
@@ -223,13 +227,17 @@ class GeminiAccountSyncCoordinator(
             turns.forEachIndexed { idx, turn ->
                 val roleNorm = if (turn.isUser) "user" else "assistant"
                 val content = turn.text.trim()
-                if (content.isNotBlank()) {
+                if (content.isNotBlank() || turn.mediaItems.isNotEmpty()) {
+                    val extrasJson = if (turn.mediaItems.isNotEmpty()) {
+                        com.example.ui.components.serializeMessageExtrasJson(emptyList(), turn.mediaItems)
+                    } else "[]"
                     messageDao.upsert(
                         MessageEntity(
                             id = UUID.randomUUID().toString(),
                             conversationId = newConvId,
                             role = roleNorm,
-                            content = content,
+                            content = content.ifBlank { "Generated media" },
+                            citationsJson = extrasJson,
                             providerId = "gemini",
                             modelId = importedModelId,
                             actualModelUsed = importedModelId,

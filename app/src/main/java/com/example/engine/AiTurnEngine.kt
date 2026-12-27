@@ -198,8 +198,22 @@ class AiTurnEngine(
         val invokedPlanCreateTool: Boolean = false,
         val finalModel: CatalogModel? = null,
         val finalAdapter: ProviderAdapter? = null,
-        val updatedSystemPrompt: String? = null
+        val updatedSystemPrompt: String? = null,
+        val mediaItems: List<GeminiMediaItem> = emptyList()
     )
+
+    private fun mergeMediaItems(
+        target: MutableList<GeminiMediaItem>,
+        incoming: List<GeminiMediaItem>
+    ) {
+        if (incoming.isEmpty()) return
+        val seen = target.mapTo(HashSet()) { "${it.id}::${it.url}" }
+        incoming.forEach { item ->
+            if (seen.add("${item.id}::${item.url}")) {
+                target.add(item)
+            }
+        }
+    }
 
     private fun pushStreamSnapshot(callbacks: AiTurnCallbacks) {
         val segmentsJson = TurnTimelineCodec.encodeTraceMarker(turnTimelineBuilder.snapshot())
@@ -896,7 +910,7 @@ class AiTurnEngine(
             var actualModelUsedForMsg = firstPass.actualModelId.ifBlank { activeModel.id }
             var modelSwitchNotice = ""
 
-            if (finalContent.isBlank() && activeToolCalls.isEmpty() && streamError != null &&
+            if (finalContent.isBlank() && activeToolCalls.isEmpty() && collectedMediaItems.isEmpty() && streamError != null &&
                 (firstPass.errorKind == ProviderErrorKind.CONTEXT_OVERFLOW ||
                     ProgressiveContextReader.looksLikeContextOverflow(streamError)) &&
                 !usedProgressiveReader
@@ -946,6 +960,7 @@ class AiTurnEngine(
                     finalContent = retryRes.text
                     if (retryRes.reasoning.isNotBlank()) passReasoning = retryRes.reasoning
                     citations = mergeCitations(citations, retryRes.citations)
+                    mergeMediaItems(collectedMediaItems, retryRes.mediaItems)
                     streamError = retryRes.error
                     activeToolCalls = retryRes.toolCalls
                     callbacks.onNotice("Recovered via section reader (${outcome.sectionsRead} sections)")
@@ -968,18 +983,19 @@ class AiTurnEngine(
 
             val triedModelKeys = mutableSetOf("${activeModel.providerId.id}:${activeModel.id}")
             var finalReasoning = reasoningAcc.toString().ifBlank { passReasoning }.trim()
-            val hasPartialOutputOnError = streamError != null && (finalContent.isNotBlank() || activeToolCalls.isNotEmpty())
+            val hasPartialOutputOnError = streamError != null && (finalContent.isNotBlank() || activeToolCalls.isNotEmpty() || collectedMediaItems.isNotEmpty())
             if (hasPartialOutputOnError) {
                 val interruptionMsg = streamError.orEmpty().trim()
                 if (interruptionMsg.isNotBlank() && finalContent.isNotBlank() && !finalContent.contains(interruptionMsg.take(32))) {
                     finalContent = "$finalContent\n\n> **Interrupted:** $interruptionMsg (partial output preserved)"
                     lastStreamedText = finalContent
+                    turnTimelineBuilder.replaceFinalProse(finalContent)
                     pushStreamSnapshot(callbacks)
                 }
                 callbacks.onNotice(interruptionMsg.ifBlank { "Response interrupted — partial output preserved" })
             }
 
-            val receivedError = streamError != null && finalContent.isBlank() && activeToolCalls.isEmpty()
+            val receivedError = streamError != null && finalContent.isBlank() && activeToolCalls.isEmpty() && collectedMediaItems.isEmpty()
             if (receivedError) {
                 var errText = streamError.orEmpty()
                 var errLower = errText.lowercase()
@@ -1035,10 +1051,11 @@ class AiTurnEngine(
                             callbacks = callbacks
                         )
                         lastPassResult = switchRes
-                        if (switchRes.text.isNotBlank() || switchRes.toolCalls.isNotEmpty()) {
+                        if (switchRes.text.isNotBlank() || switchRes.toolCalls.isNotEmpty() || switchRes.mediaItems.isNotEmpty()) {
                             finalContent = switchRes.text
                             passReasoning = switchRes.reasoning
                             citations = mergeCitations(citations, switchRes.citations)
+                            mergeMediaItems(collectedMediaItems, switchRes.mediaItems)
                             streamError = switchRes.error
                             activeToolCalls = switchRes.toolCalls
                         } else {
@@ -1082,7 +1099,7 @@ class AiTurnEngine(
                     }
                 }
 
-                if (streamError != null && isWeb && finalContent.isBlank() && activeToolCalls.isEmpty() &&
+                if (streamError != null && isWeb && finalContent.isBlank() && activeToolCalls.isEmpty() && collectedMediaItems.isEmpty() &&
                     ("empty response" in errLower || "empty or incomplete" in errLower || "incomplete reply" in errLower)
                 ) {
                     callbacks.onEmptyReplyPrompt(
@@ -1112,7 +1129,7 @@ class AiTurnEngine(
                     errText.isNotBlank() -> errText
                     else -> "${activeModel.displayName} did not respond right now — request paused."
                 }
-                if (finalContent.isBlank() && activeToolCalls.isEmpty()) {
+                if (finalContent.isBlank() && activeToolCalls.isEmpty() && collectedMediaItems.isEmpty()) {
                     callbacks.onTurnError(
                         code = codeLabel,
                         friendlyMessage = friendlyMessage,
@@ -1198,11 +1215,12 @@ class AiTurnEngine(
                         isExplicitPlanMode = isPlanRun,
                         callbacks = callbacks
                     )
-                    if (recRes.text.isNotBlank() || recRes.toolCalls.isNotEmpty()) {
+                    if (recRes.text.isNotBlank() || recRes.toolCalls.isNotEmpty() || recRes.mediaItems.isNotEmpty()) {
                         lastPassResult = recRes
                         finalContent = recRes.text
                         finalReasoning = reasoningAcc.toString().ifBlank { recRes.reasoning }.trim()
                         citations = mergeCitations(citations, recRes.citations)
+                        mergeMediaItems(collectedMediaItems, recRes.mediaItems)
                         activeToolCalls = recRes.toolCalls
                         if (recRes.actualModelId.isNotBlank()) actualModelUsedForMsg = recRes.actualModelId
                     }
@@ -1216,9 +1234,9 @@ class AiTurnEngine(
                 pushStreamSnapshot(callbacks)
             }
 
-            val effectiveReceivedError = streamError != null && finalContent.isBlank() && activeToolCalls.isEmpty()
+            val effectiveReceivedError = streamError != null && finalContent.isBlank() && activeToolCalls.isEmpty() && collectedMediaItems.isEmpty()
             val accumulatedToolConfirmations = mutableListOf<AioToolInvocation>()
-            if (finalContent.isNotBlank() || activeToolCalls.isNotEmpty()) {
+            if (finalContent.isNotBlank() || activeToolCalls.isNotEmpty() || collectedMediaItems.isNotEmpty()) {
                 val loopOutcome = runAgenticToolLoop(
                     convId = convId,
                     projectId = projectId,
@@ -1228,6 +1246,7 @@ class AiTurnEngine(
                     initialCitations = citations,
                     initialToolCalls = activeToolCalls,
                     initialReasoningBlocks = lastPassResult.reasoningBlocks,
+                    initialMediaItems = collectedMediaItems,
                     requestTurns = requestTurns,
                     activeModel = activeModel,
                     activeAdapter = activeAdapter,
@@ -1268,6 +1287,7 @@ class AiTurnEngine(
                 finalContent = loopOutcome.finalContent
                 finalReasoning = loopOutcome.finalReasoning
                 citations = loopOutcome.citations
+                mergeMediaItems(collectedMediaItems, loopOutcome.mediaItems)
                 if (loopOutcome.switchNotice.isNotBlank()) modelSwitchNotice = loopOutcome.switchNotice
                 if (loopOutcome.actualModelId.isNotBlank()) actualModelUsedForMsg = loopOutcome.actualModelId
                 val postLoopModel = loopOutcome.finalModel ?: activeModel
@@ -1688,6 +1708,17 @@ class AiTurnEngine(
                                     cachedTokens = event.cachedTokens
                                     outputTokens = event.outputTokens
                                     if (event.latencyMs > 0L) latencyMs = event.latencyMs
+                                    if (streamToUi && doneText.isNotBlank()) {
+                                        val sanitizedDone = AioToolRegistry.StreamSanitizer.sanitizeForDisplay(doneText)
+                                        if (sanitizedDone.isNotBlank() &&
+                                            sanitizedDone != lastStreamedText &&
+                                            !sanitizedDone.trimStart().startsWith("<tool_call")
+                                        ) {
+                                            lastStreamedText = sanitizedDone
+                                            turnTimelineBuilder.updateStreamingProse(sanitizedDone)
+                                            pushStreamSnapshot(callbacks)
+                                        }
+                                    }
                                 }
                                 is NormalizedStreamEvent.Error -> {
                                     watchdog.markStreamActivity()
@@ -1727,7 +1758,7 @@ class AiTurnEngine(
         val leakedThinking = AioToolRegistry.StreamSanitizer.extractLeakedThinking(resolvedText)
         val resolvedReason = doneReason.ifBlank { passReason.toString() }.ifBlank { leakedThinking }.trim()
         val safeText = if (isTrivialOrPunctuationOnly(resolvedText, doneToolCalls)) "" else resolvedText
-        val finalError = if (safeText.isBlank() && doneToolCalls.isEmpty() && errMsg == null) {
+        val finalError = if (safeText.isBlank() && doneToolCalls.isEmpty() && doneMediaItems.isEmpty() && errMsg == null) {
             "${targetModel.displayName} returned an empty or incomplete reply."
         } else errMsg
         val resolvedErrKind = if (finalError != null && errKind == ProviderErrorKind.NONE) {
@@ -1748,7 +1779,7 @@ class AiTurnEngine(
             cachedTokens = cachedTokens,
             outputTokens = outputTokens,
             latencyMs = latencyMs,
-            success = finalError == null && (safeText.isNotBlank() || doneToolCalls.isNotEmpty()),
+            success = finalError == null && (safeText.isNotBlank() || doneToolCalls.isNotEmpty() || doneMediaItems.isNotEmpty()),
             errorSummary = finalError.orEmpty().take(240),
             createdAtMillis = System.currentTimeMillis()
         )
@@ -1884,6 +1915,7 @@ class AiTurnEngine(
         initialContent: String,
         initialReasoning: String,
         initialCitations: List<GroundingCitation>,
+        initialMediaItems: List<GeminiMediaItem> = emptyList(),
         initialToolCalls: List<StructuredToolCall>,
         initialReasoningBlocks: List<ReasoningBlock> = emptyList(),
         requestTurns: List<ChatTurn>,
@@ -1912,6 +1944,7 @@ class AiTurnEngine(
         var finalContent = initialContent
         var finalReasoning = initialReasoning
         var citations = initialCitations
+        val aggregatedMediaItems = mutableListOf<GeminiMediaItem>().apply { addAll(initialMediaItems) }
         var activeToolCalls = initialToolCalls
         var currentReasoningBlocks = initialReasoningBlocks
         var currentLoopModel = activeModel
@@ -2750,6 +2783,7 @@ class AiTurnEngine(
                 if (allowAutoFallback &&
                     grounded.text.isBlank() &&
                     grounded.toolCalls.isEmpty() &&
+                    grounded.mediaItems.isEmpty() &&
                     grounded.error != null
                 ) {
                     val cooldownSet = computeActiveCooldownModels(catalog, connMode, activeWebAccountId)
@@ -2808,7 +2842,8 @@ class AiTurnEngine(
                 }
                 currentReasoningBlocks = grounded.reasoningBlocks
                 citations = mergeCitations(citations, grounded.citations)
-                if (grounded.text.isNotBlank() || grounded.toolCalls.isNotEmpty()) {
+                mergeMediaItems(aggregatedMediaItems, grounded.mediaItems)
+                if (grounded.text.isNotBlank() || grounded.toolCalls.isNotEmpty() || grounded.mediaItems.isNotEmpty()) {
                     finalContent = grounded.text
                     activeToolCalls = grounded.toolCalls
                 } else {
@@ -2820,6 +2855,7 @@ class AiTurnEngine(
                             "$sanitizedSoFar\n\n> **Provider Notice:** ${grounded.error}"
                         }
                         lastStreamedText = finalContent
+                        turnTimelineBuilder.replaceFinalProse(finalContent)
                         pushStreamSnapshot(callbacks)
                     }
                     activeToolCalls = emptyList()
@@ -2886,6 +2922,7 @@ class AiTurnEngine(
                 lastStreamedText = finalContent
                 finalReasoning = reasoningAcc.toString().trim()
                 lastReasoningText = finalReasoning
+                turnTimelineBuilder.replaceFinalProse(finalContent)
                 pushStreamSnapshot(callbacks)
             }
 
@@ -2912,7 +2949,8 @@ class AiTurnEngine(
             invokedPlanCreateTool = invokedPlanCreateTool,
             finalModel = currentLoopModel,
             finalAdapter = currentLoopAdapter,
-            updatedSystemPrompt = currentLoopSystemPrompt
+            updatedSystemPrompt = currentLoopSystemPrompt,
+            mediaItems = aggregatedMediaItems.distinctBy { "${it.id}::${it.url}" }
         )
     }
 
@@ -3010,6 +3048,7 @@ class AiTurnEngine(
         var finalContent = initialFinalContent
         var finalReasoning = initialFinalReasoning
         var citations = initialCitations
+        val workingMediaItems = mediaItems.toMutableList()
 
         if ((patchedFilePaths.isNotEmpty() || duskFileMarkers.isNotEmpty()) &&
             CreationLibraryHelper.extractCreationsFromMarkdown(finalContent).isEmpty() &&
@@ -3102,12 +3141,14 @@ class AiTurnEngine(
                     convId = convId,
                     callbacks = callbacks
                 )
-                if (enforced.text.isNotBlank()) {
-                    finalContent = enforced.text
+                if (enforced.text.isNotBlank() || enforced.mediaItems.isNotEmpty()) {
+                    if (enforced.text.isNotBlank()) finalContent = enforced.text
                     citations = mergeCitations(citations, enforced.citations)
+                    mergeMediaItems(workingMediaItems, enforced.mediaItems)
                     lastStreamedText = AioToolRegistry.StreamSanitizer.sanitizeForDisplay(finalContent)
                     finalReasoning = reasoningAcc.toString().trim()
                     lastReasoningText = finalReasoning
+                    turnTimelineBuilder.replaceFinalProse(lastStreamedText)
                     pushStreamSnapshot(callbacks)
                 }
             }
@@ -3125,10 +3166,15 @@ class AiTurnEngine(
             if (dedupedCleaned != finalContent) {
                 finalContent = dedupedCleaned
                 lastStreamedText = finalContent
+                turnTimelineBuilder.replaceFinalProse(finalContent)
                 pushStreamSnapshot(callbacks)
             }
         }
-        if (IntentAndSpeechRouter.isEffectivelyEmptyResponse(finalContent)) {
+        if (IntentAndSpeechRouter.isEffectivelyEmptyResponse(finalContent) &&
+            workingMediaItems.isEmpty() &&
+            !finalContent.contains("[[AIO_ATTACH:") &&
+            !finalContent.contains("[[DUSK_FILE:")
+        ) {
             callbacks.onTurnError(
                 code = "EMPTY_RESPONSE",
                 friendlyMessage = "No answer came back from ${activeModel.displayName}. Retry or choose another model.",
@@ -3665,30 +3711,9 @@ class AiTurnEngine(
             val cleanedReasoning = AutoTodoParser.stripTraceMarker(finalReasoning)
             finalReasoning = if (cleanedReasoning.isBlank()) persistedTodoMarker else "$cleanedReasoning\n$persistedTodoMarker"
         }
-        val finalTurnSegments = turnTimelineBuilder.markAllDone()
-        val persistedSegmentsMarker = TurnTimelineCodec.encodeTraceMarker(finalTurnSegments)
-        if (persistedSegmentsMarker.isNotBlank()) {
-            val cleanedForSegments = TurnTimelineCodec.stripTraceMarker(finalReasoning)
-            finalReasoning = if (cleanedForSegments.isBlank()) persistedSegmentsMarker else "$cleanedForSegments\n$persistedSegmentsMarker"
-        }
-
-        val tokenEstimate = (finalContent.length / 4).coerceAtLeast(1)
-        val citationsJson = if (mediaItems.isNotEmpty()) {
-            serializeMessageExtrasJson(citations, mediaItems)
-        } else {
-            JSONArray().apply {
-                citations.forEach { c ->
-                    put(JSONObject().apply {
-                        put("title", c.title)
-                        put("url", c.url)
-                    })
-                }
-            }.toString()
-        }
-
         val allFileMarkers = linkedSetOf<String>().apply {
             addAll(duskFileMarkers)
-            if (isEmpty() && patchedFilePaths.isNotEmpty()) {
+            if (isEmpty() && patchedFilePaths.isNotEmpty() && projectId.isNotBlank()) {
                 patchedFilePaths.take(10).forEach { rel ->
                     val txt = runCatching { container.aioSandboxVfs.readFileContent(projectId, rel) }.getOrNull()
                     if (txt != null) {
@@ -3698,7 +3723,6 @@ class AiTurnEngine(
                 }
             }
         }
-
         var cleanedFinalContent = AioToolRegistry.StreamSanitizer.sanitizeForDisplay(
             rawText = AioToolRegistry.stripAllToolAndDraftMarkup(finalContent, keepWriteConfirmations = true),
             keepWriteConfirmations = true
@@ -3709,6 +3733,30 @@ class AiTurnEngine(
                 if (cleanedFinalContent.isNotBlank()) append(cleanedFinalContent.trimEnd()).append("\n\n")
                 missingMarkers.take(12).forEach { m -> append(m).append('\n') }
             }.trim()
+        }
+        if (cleanedFinalContent.isNotBlank()) {
+            turnTimelineBuilder.replaceFinalProse(cleanedFinalContent)
+        }
+        val finalTurnSegments = turnTimelineBuilder.markAllDone()
+        val persistedSegmentsMarker = TurnTimelineCodec.encodeTraceMarker(finalTurnSegments)
+        if (persistedSegmentsMarker.isNotBlank()) {
+            val cleanedForSegments = TurnTimelineCodec.stripTraceMarker(finalReasoning)
+            finalReasoning = if (cleanedForSegments.isBlank()) persistedSegmentsMarker else "$cleanedForSegments\n$persistedSegmentsMarker"
+        }
+
+        val tokenEstimate = (cleanedFinalContent.length / 4).coerceAtLeast(1)
+        val distinctFinalMedia = workingMediaItems.distinctBy { "${it.id}::${it.url}" }
+        val citationsJson = if (distinctFinalMedia.isNotEmpty()) {
+            serializeMessageExtrasJson(citations, distinctFinalMedia)
+        } else {
+            JSONArray().apply {
+                citations.forEach { c ->
+                    put(JSONObject().apply {
+                        put("title", c.title)
+                        put("url", c.url)
+                    })
+                }
+            }.toString()
         }
         callbacks.onStatus(null)
         container.database.messageDao().upsert(

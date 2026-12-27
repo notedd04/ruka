@@ -1211,17 +1211,27 @@ private fun InlineArtworkCard(
     var isSaving by remember { mutableStateOf(false) }
     var savedOnce by remember { mutableStateOf(false) }
 
-    val localPath = remember(source) {
+    val container = remember(context) {
+        runCatching { (context.applicationContext as? com.example.AioApplication)?.container }.getOrNull()
+    }
+    val resolvedSource = remember(source, container) {
+        if (container != null && (source.startsWith("http://127.0.0.1:") || source.startsWith("http://localhost:") || source.startsWith("aio-media-ref://"))) {
+            container.localMediaProxy.resolvePlayableUrlFromMarkdown(source)
+        } else {
+            source
+        }
+    }
+    val localPath = remember(resolvedSource) {
         when {
-            source.startsWith("aio-media://") -> source.removePrefix("aio-media://")
-            source.startsWith("file://") -> Uri.parse(source).path
-            source.startsWith("/") -> source
+            resolvedSource.startsWith("aio-media://") -> resolvedSource.removePrefix("aio-media://")
+            resolvedSource.startsWith("file://") -> Uri.parse(resolvedSource).path
+            resolvedSource.startsWith("/") -> resolvedSource
             else -> null
         }
     }
     val localFile = remember(localPath) { localPath?.let { File(it) } }
-    val modelForCoil: Any = remember(source, localFile) {
-        if (localFile != null && localFile.exists()) localFile else source
+    val modelForCoil: Any = remember(resolvedSource, localFile) {
+        if (localFile != null && localFile.exists()) localFile else resolvedSource
     }
 
     StudioCard(
@@ -1284,7 +1294,7 @@ private fun InlineArtworkCard(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         isSaving = true
                         scope.launch {
-                            val ok = saveImageToMediaStoreZeroPerm(context, localFile, source)
+                            val ok = saveImageToMediaStoreZeroPerm(context, localFile, resolvedSource)
                             isSaving = false
                             if (ok) {
                                 savedOnce = true
@@ -1312,7 +1322,7 @@ private fun InlineArtworkCard(
                 Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        shareArtwork(context, localFile, source)
+                        shareArtwork(context, localFile, resolvedSource)
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -1488,13 +1498,20 @@ private fun InlineAudioPlayerCard(
     val container = remember {
         runCatching { (context.applicationContext as? com.example.AioApplication)?.container }.getOrNull()
     }
-    var savedOnce by remember(source) { mutableStateOf(false) }
-    var isSaving by remember(source) { mutableStateOf(false) }
-    val localPath = remember(source) {
+    val resolvedSource = remember(source, container) {
+        if (container != null && (source.startsWith("http://127.0.0.1:") || source.startsWith("http://localhost:") || source.startsWith("aio-media-ref://"))) {
+            container.localMediaProxy.resolvePlayableUrlFromMarkdown(source)
+        } else {
+            source
+        }
+    }
+    var savedOnce by remember(resolvedSource) { mutableStateOf(false) }
+    var isSaving by remember(resolvedSource) { mutableStateOf(false) }
+    val localPath = remember(resolvedSource) {
         when {
-            source.startsWith("aio-audio://") -> source.removePrefix("aio-audio://")
-            source.startsWith("file://") -> Uri.parse(source).path.orEmpty()
-            else -> source
+            resolvedSource.startsWith("aio-audio://") -> resolvedSource.removePrefix("aio-audio://")
+            resolvedSource.startsWith("file://") -> Uri.parse(resolvedSource).path.orEmpty()
+            else -> resolvedSource
         }
     }
     val isHttpStream = localPath.startsWith("http://") || localPath.startsWith("https://")
@@ -2985,15 +3002,15 @@ internal fun parseMarkdownBlocks(
     val result = mutableListOf<MarkdownBlock>()
     val imageLineRegex = Regex("""^!\[([^\]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
     val audioLineRegex = Regex(
-        """^(?:!?\[((?:Music|Audio|Podcast|Voiceover)[^\]]*)]\((https?://[^)\s]+)\)|!?\[([^\]]*)]\(((?:aio-audio://[^)\s]+)|(?:https?://127\.0\.0\.1:\d+/stream/[^)\s]+)|(?:https?://[^)\s]+\.(?:mp3|wav|m4a|ogg|aac|opus|flac)(?:\?[^)\s]*)?)))(?:\s+"[^"]*")?\s*$""",
+        """^(?:!?\[((?:Music|Audio|Podcast|Voiceover)[^\]]*)]\(((?:https?://[^)\s]+)|(?:aio-media-ref://[^)\s]+))\)|!?\[([^\]]*)]\(((?:aio-audio://[^)\s]+)|(?:aio-media-ref://[^)\s]+)|(?:https?://(?:127\.0\.0\.1|localhost):\d+/stream/[^)\s]+)|(?:https?://[^)\s]+\.(?:mp3|wav|m4a|ogg|aac|opus|flac)(?:\?[^)\s]*)?)))(?:\s+"[^"]*")?\s*$""",
         RegexOption.IGNORE_CASE
     )
     val embeddedAioAudioRegex = Regex(
-        """!?\[([^\]]*)]\((aio-audio://[^)\s]+)\)|(?:^|\s)(aio-audio://[^\s)\]]+)""",
+        """!?\[((?:Music|Audio|Podcast|Voiceover)[^\]]*)]\(((?:https?://|aio-audio://|aio-media-ref://)[^)\s]+)\)|!?\[([^\]]*)]\((aio-audio://[^)\s]+)\)|(?:^|\s)(aio-audio://[^\s)\]]+)""",
         RegexOption.IGNORE_CASE
     )
     val embeddedAioMediaRegex = Regex(
-        """!\[([^\]]*)]\((aio-media://[^)\s]+)\)""",
+        """!\[([^\]]*)]\(((?:aio-media://|aio-media-ref://|https?://|data:image/)[^)\s]+)\)""",
         RegexOption.IGNORE_CASE
     )
     val duskFileMarkerRegex = Regex("""^\[\[DUSK_FILE:([^:|]+):([^|]+)\|(\d*)\|([^\]]*)]]\s*$""")
@@ -3313,8 +3330,8 @@ internal fun parseMarkdownBlocks(
                             )
                         }
                         audioMatches.forEach { m ->
-                            val rawTitle = m.groupValues[1].trim()
-                            val src = m.groupValues[2].ifBlank { m.groupValues[3] }.trim()
+                            val rawTitle = m.groupValues[1].ifBlank { m.groupValues[3] }.trim()
+                            val src = m.groupValues[2].ifBlank { m.groupValues[4] }.ifBlank { m.groupValues[5] }.trim()
                             result.add(
                                 MarkdownBlock.AudioBlock(
                                     title = rawTitle.ifBlank { "Generated Audio" },
