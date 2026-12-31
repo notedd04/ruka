@@ -76,25 +76,54 @@ fun GeminiMediaPlayerCard(
     var savedLabel by remember { mutableStateOf<String?>(null) }
     var retryNonce by remember { mutableIntStateOf(0) }
 
-    val proxiedUrl = remember(accountId, item.url, retryNonce) {
-        val u = com.example.gemini.protocol.GeminiTextSanitizer.normalizeCandidateMediaUrl(item.url)
-        val needsProxy = u.startsWith("https://") ||
-            u.startsWith("aio-media-ref://") ||
-            u.startsWith("http://127.0.0.1:") ||
-            u.startsWith("http://localhost:") ||
-            u.startsWith("data:")
-        if (needsProxy) {
-            container.localMediaProxy.registerPlayableUrl(
-                accountId = accountId,
-                item = item.copy(url = u),
-                invalidateCache = retryNonce > 0
-            )
-        } else {
-            u
-        }
+    val normalizedItemUrl = remember(item.url) {
+        com.example.gemini.protocol.GeminiTextSanitizer.normalizeCandidateMediaUrl(item.url)
     }
+    var resolvedImageFile by remember(accountId, item.id, normalizedItemUrl, retryNonce) { mutableStateOf<File?>(null) }
+    var imageLoadFailed by remember(accountId, item.id, normalizedItemUrl, retryNonce) { mutableStateOf(false) }
+    var imageErrorDetail by remember(accountId, item.id, normalizedItemUrl, retryNonce) { mutableStateOf<String?>(null) }
 
     if (item.kind == com.example.gemini.protocol.GeminiMediaKind.IMAGE) {
+        androidx.compose.runtime.LaunchedEffect(accountId, item.id, normalizedItemUrl, retryNonce) {
+            imageLoadFailed = false
+            imageErrorDetail = null
+            val u = normalizedItemUrl.trim()
+            if (u.isBlank()) {
+                imageLoadFailed = true
+                imageErrorDetail = "Missing image link"
+                return@LaunchedEffect
+            }
+            val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    when {
+                        u.startsWith("aio-media://") || u.startsWith("file://") || u.startsWith("/") -> {
+                            val path = when {
+                                u.startsWith("aio-media://") -> u.removePrefix("aio-media://")
+                                u.startsWith("file://") -> android.net.Uri.parse(u).path.orEmpty()
+                                else -> u
+                            }
+                            val file = File(path)
+                            if (!file.exists() || file.length() <= 0L) error("Image file unavailable")
+                            file
+                        }
+                        else -> container.localMediaProxy.ensureMediaCached(
+                            accountId = accountId,
+                            item = item.copy(url = u),
+                            forceRefresh = retryNonce > 0
+                        ).getOrThrow()
+                    }
+                }
+            }
+            res.onSuccess { f ->
+                resolvedImageFile = f
+                imageLoadFailed = false
+            }.onFailure { err ->
+                resolvedImageFile = null
+                imageLoadFailed = true
+                imageErrorDetail = err.message?.take(60)
+            }
+        }
+
         Surface(
             modifier = modifier
                 .fillMaxWidth()
@@ -104,69 +133,125 @@ fun GeminiMediaPlayerCard(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                val imageRequest = remember(context, proxiedUrl, retryNonce) {
-                    ImageRequest.Builder(context)
-                        .data(proxiedUrl)
-                        .memoryCacheKey("${proxiedUrl}#r$retryNonce")
-                        .diskCacheKey("${proxiedUrl}#r$retryNonce")
-                        .crossfade(true)
-                        .build()
-                }
-                SubcomposeAsyncImage(
-                    model = imageRequest,
-                    contentDescription = item.title.ifBlank { "Generated image" },
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp),
-                    loading = {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                                .background(MaterialTheme.colorScheme.surfaceVariant),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
-                        }
-                    },
-                    error = {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(180.dp)
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                Icons.Outlined.BrokenImage,
-                                contentDescription = "Image fetch failed",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Spacer(Modifier.height(6.dp))
+                val activeFile = resolvedImageFile
+                if (imageLoadFailed) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            Icons.Outlined.BrokenImage,
+                            contentDescription = "Image fetch failed",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Fetch failed — tap Retry",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!imageErrorDetail.isNullOrBlank()) {
                             Text(
-                                text = "Fetch failed — tap Retry",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = imageErrorDetail.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(Modifier.height(4.dp))
-                            TextButton(
-                                onClick = { retryNonce++ },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("gemini_media_image_retry_btn")
-                            ) {
-                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Retry")
-                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        TextButton(
+                            onClick = { retryNonce++ },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("gemini_media_image_retry_btn")
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry")
                         }
                     }
-                )
+                } else if (activeFile == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                    }
+                } else {
+                    val imageRequest = remember(context, activeFile.absolutePath, retryNonce) {
+                        ImageRequest.Builder(context)
+                            .data(activeFile)
+                            .memoryCacheKey("${activeFile.absolutePath}#r$retryNonce")
+                            .crossfade(true)
+                            .build()
+                    }
+                    SubcomposeAsyncImage(
+                        model = imageRequest,
+                        contentDescription = item.title.ifBlank { "Generated image" },
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        loading = {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(220.dp)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                            }
+                        },
+                        error = {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(180.dp)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(
+                                    Icons.Outlined.BrokenImage,
+                                    contentDescription = "Image decode failed",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Fetch failed — tap Retry",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                TextButton(
+                                    onClick = { retryNonce++ },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("gemini_media_image_retry_btn")
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Retry")
+                                }
+                            }
+                        }
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -215,32 +300,39 @@ fun GeminiMediaPlayerCard(
         return
     }
 
-    val proxiedCoverUrl = remember(accountId, item.coverArtUrl, retryNonce) {
-        val rawCover = item.coverArtUrl.trim()
-        val needsProxy = rawCover.startsWith("https://") ||
-            rawCover.startsWith("aio-media-ref://") ||
-            rawCover.startsWith("http://127.0.0.1:") ||
-            rawCover.startsWith("http://localhost:") ||
-            rawCover.startsWith("data:")
-        if (needsProxy) {
-            container.localMediaProxy.registerPlayableUrl(
-                accountId,
-                com.example.gemini.protocol.GeminiMediaItem(
+    val safeCoverUrl = remember(item.coverArtUrl, normalizedItemUrl) {
+        val rawCover = com.example.gemini.protocol.GeminiTextSanitizer.normalizeCandidateMediaUrl(item.coverArtUrl)
+        val path = rawCover.lowercase().substringBefore('?').substringBefore('#')
+        val isAudioExt = path.endsWith(".mp3") || path.endsWith(".m4a") || path.endsWith(".wav") ||
+            path.endsWith(".ogg") || path.endsWith(".aac") || path.endsWith(".flac")
+        if (rawCover.isBlank() || rawCover == normalizedItemUrl || isAudioExt) "" else rawCover
+    }
+    var resolvedCoverFile by remember(accountId, item.id, safeCoverUrl, retryNonce) { mutableStateOf<File?>(null) }
+    androidx.compose.runtime.LaunchedEffect(accountId, item.id, safeCoverUrl, retryNonce) {
+        if (safeCoverUrl.isBlank()) {
+            resolvedCoverFile = null
+            return@LaunchedEffect
+        }
+        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            container.localMediaProxy.ensureMediaCached(
+                accountId = accountId,
+                item = com.example.gemini.protocol.GeminiMediaItem(
                     id = "cover_${item.id}",
                     kind = com.example.gemini.protocol.GeminiMediaKind.IMAGE,
-                    url = rawCover,
+                    url = safeCoverUrl,
                     mimeType = "image/png",
                     title = item.title
-                )
+                ),
+                forceRefresh = retryNonce > 0
             )
-        } else {
-            rawCover
         }
+        resolvedCoverFile = res.getOrNull()
     }
 
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
     var audioFailed by remember { mutableStateOf(false) }
+    var audioErrorDetail by remember { mutableStateOf<String?>(null) }
     var positionMs by remember { mutableIntStateOf(0) }
     var durationMs by remember { mutableIntStateOf(0) }
     val playerHolder = remember { mutableStateOf<MediaPlayer?>(null) }
@@ -255,7 +347,7 @@ fun GeminiMediaPlayerCard(
         isPlaying = false
     }
 
-    DisposableEffect(proxiedUrl) {
+    DisposableEffect(accountId, item.id, normalizedItemUrl) {
         onDispose {
             releasePlayer()
         }
@@ -293,13 +385,14 @@ fun GeminiMediaPlayerCard(
         }
         releasePlayer()
         audioFailed = false
+        audioErrorDetail = null
         isBuffering = true
         positionMs = 0
 
         scope.launch {
             val sourceResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
-                    val u = item.url.trim()
+                    val u = normalizedItemUrl.trim()
                     when {
                         u.startsWith("aio-audio://") || u.startsWith("file://") || u.startsWith("/") -> {
                             val path = when {
@@ -314,7 +407,7 @@ fun GeminiMediaPlayerCard(
                         u.isBlank() -> error("Empty audio source")
                         else -> container.localMediaProxy.ensureMediaCached(
                             accountId = accountId,
-                            item = item,
+                            item = item.copy(url = u),
                             forceRefresh = forceRecache
                         ).getOrThrow()
                     }
@@ -326,6 +419,7 @@ fun GeminiMediaPlayerCard(
                 isBuffering = false
                 isPlaying = false
                 audioFailed = true
+                audioErrorDetail = sourceResult.exceptionOrNull()?.message?.take(48)
                 return@launch
             }
 
@@ -401,12 +495,20 @@ fun GeminiMediaPlayerCard(
                         .background(MaterialTheme.colorScheme.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (proxiedCoverUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = proxiedCoverUrl,
+                    if (resolvedCoverFile != null) {
+                        SubcomposeAsyncImage(
+                            model = resolvedCoverFile,
                             contentDescription = "Cover art",
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(52.dp)
+                            modifier = Modifier.size(52.dp),
+                            error = {
+                                Icon(
+                                    Icons.Outlined.MusicNote,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
                         )
                     } else {
                         Icon(
@@ -428,7 +530,7 @@ fun GeminiMediaPlayerCard(
                     )
                     Text(
                         text = when {
-                            audioFailed -> "Fetch failed — tap Retry"
+                            audioFailed -> audioErrorDetail?.let { "Failed: $it" } ?: "Fetch failed — tap Retry"
                             isBuffering -> "Buffering audio…"
                             durationMs > 0 -> "${formatMs(positionMs)} / ${formatMs(durationMs)}"
                             savedLabel != null -> savedLabel.orEmpty()

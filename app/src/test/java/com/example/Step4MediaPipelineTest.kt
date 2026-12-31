@@ -131,6 +131,14 @@ class Step4MediaPipelineTest {
             val workerUrl = workerProxy.registerPlayableUrl("acct_worker_1", remoteItem)
             assertTrue(workerUrl.startsWith("http://127.0.0.1:"))
 
+            // Repeated registration of the same account/item must be idempotent (no random UUID churn)
+            val workerUrlAgain = workerProxy.registerPlayableUrl("acct_worker_1", remoteItem)
+            assertEquals("Expected stable idempotent proxy URL", workerUrl, workerUrlAgain)
+
+            // Re-registering an already-live loopback URL must return the same URL without double-wrapping
+            val selfLoop = workerProxy.registerPlayableUrl("acct_worker_1", remoteItem.copy(url = workerUrl))
+            assertEquals("Expected live loopback URL to pass through unchanged", workerUrl, selfLoop)
+
             // UI process receives either dead worker loopback URL or durable aio-media-ref
             val reboundFromDeadLoopback = uiProxy.resolvePlayableUrlFromMarkdown(workerUrl)
             assertNotEquals(workerUrl, reboundFromDeadLoopback)

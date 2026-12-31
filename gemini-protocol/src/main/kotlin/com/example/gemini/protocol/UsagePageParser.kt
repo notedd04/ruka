@@ -235,35 +235,64 @@ object UsagePageParser {
         val out = mutableListOf<GeminiMediaItem>()
         val seen = LinkedHashSet<String>()
         val defaultMimeHint = when {
-            rawText.contains("music_generation_content", ignoreCase = true) -> "audio/x-music"
+            rawText.contains("music_generation_content", ignoreCase = true) ||
+                rawText.contains("here is your song", ignoreCase = true) ||
+                rawText.contains("here's your song", ignoreCase = true) ||
+                rawText.contains("here is your track", ignoreCase = true) ||
+                rawText.contains("here's your track", ignoreCase = true) -> "audio/x-music"
             rawText.contains("audio_generation_content", ignoreCase = true) -> "audio/*"
             rawText.contains("video_generation_content", ignoreCase = true) -> "video/*"
             else -> ""
         }
-        val mdLinkRegex = Regex("""(!?)\[([^\]]*)]\(\s*((?:https?:|//|/(?:gg|gg-dl|rd-gg|rd-gg-dl|aida)/)[^\s)]+)\s*\)""", RegexOption.IGNORE_CASE)
-        mdLinkRegex.findAll(rawText).forEach { m ->
-            val hint = if (m.groupValues[1] == "!") "image/*" else defaultMimeHint
-            addHistoryMediaCandidate(m.groupValues[3], out, seen, m.groupValues[2].trim(), hint)
+        val coverKeys = setOf("coverarturl", "coverurl", "cover", "thumbnail", "thumbnailurl", "poster")
+        fun isExplicitImageUrl(url: String): Boolean {
+            val path = url.lowercase().substringBefore('?').substringBefore('#')
+            return path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") ||
+                path.endsWith(".webp") || path.endsWith(".gif")
         }
+        fun isExplicitAudioUrl(url: String): Boolean {
+            val path = url.lowercase().substringBefore('?').substringBefore('#')
+            return path.endsWith(".mp3") || path.endsWith(".m4a") || path.endsWith(".wav") ||
+                path.endsWith(".ogg") || path.endsWith(".aac") || path.endsWith(".opus") || path.endsWith(".flac")
+        }
+        fun mergeMime(found: String, inherited: String): String =
+            if (inherited.equals("audio/x-music", ignoreCase = true) && found.startsWith("audio/", ignoreCase = true)) {
+                inherited
+            } else {
+                found.ifBlank { inherited }
+            }
         fun walk(el: JsonElement, titleHint: String = "", mimeHint: String = "") {
             when (el) {
                 is JsonArray -> {
                     val prims = el.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim() }
-                    val mime = prims.firstOrNull { it.startsWith("image/") || it.startsWith("audio/") || it.startsWith("video/") } ?: mimeHint
+                    val rawMime = prims.firstOrNull { it.startsWith("image/") || it.startsWith("audio/") || it.startsWith("video/") }.orEmpty()
+                    val mime = mergeMime(rawMime, mimeHint)
+                    val isAudioOrVideo = mime.startsWith("audio/", ignoreCase = true) || mime.startsWith("video/", ignoreCase = true)
                     val title = prims.firstOrNull {
                         it.length in 3..80 && !it.startsWith("http") && !it.startsWith("c_") &&
                             !it.startsWith("r_") && !it.startsWith("rc_") && !it.contains('/') && it.any { c -> c.isLetter() }
                     } ?: titleHint
-                    el.forEach { walk(it, title, mime) }
+                    el.forEach { child ->
+                        val childStr = (child as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+                        if (isAudioOrVideo && childStr.isNotEmpty() && isExplicitImageUrl(childStr) && !isExplicitAudioUrl(childStr)) {
+                            return@forEach
+                        }
+                        walk(child, title, mime)
+                    }
                 }
                 is JsonObject -> {
                     val t = listOf("title", "name", "alt", "label").firstNotNullOfOrNull { k ->
                         (el[k] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content?.trim()
                     } ?: titleHint
-                    val m = listOf("mimeType", "mime_type", "contentType").firstNotNullOfOrNull { k ->
+                    val rawM = listOf("mimeType", "mime_type", "contentType").firstNotNullOfOrNull { k ->
                         (el[k] as? JsonPrimitive)?.takeIf { it.isString && it.content.contains('/') }?.content?.trim()
-                    } ?: mimeHint
-                    el.values.forEach { walk(it, t, m) }
+                    }.orEmpty()
+                    val m = mergeMime(rawM, mimeHint)
+                    val isAudioOrVideo = m.startsWith("audio/", ignoreCase = true) || m.startsWith("video/", ignoreCase = true)
+                    el.entries.forEach { (k, v) ->
+                        if (isAudioOrVideo && k.lowercase() in coverKeys) return@forEach
+                        walk(v, t, m)
+                    }
                 }
                 is JsonPrimitive -> if (el.isString) addHistoryMediaCandidate(el.content, out, seen, titleHint, mimeHint)
                 else -> Unit
@@ -272,6 +301,11 @@ object UsagePageParser {
         cand.getOrNull(12)?.let { walk(it, mimeHint = defaultMimeHint) }
         for (i in 13 until cand.size) {
             if (i != 37) cand.getOrNull(i)?.let { walk(it, mimeHint = defaultMimeHint) }
+        }
+        val mdLinkRegex = Regex("""(!?)\[([^\]]*)]\(\s*((?:https?:|//|/(?:gg|gg-dl|rd-gg|rd-gg-dl|aida)/)[^\s)]+)\s*\)""", RegexOption.IGNORE_CASE)
+        mdLinkRegex.findAll(rawText).forEach { m ->
+            val hint = if (m.groupValues[1] == "!") "image/*" else defaultMimeHint
+            addHistoryMediaCandidate(m.groupValues[3], out, seen, m.groupValues[2].trim(), hint)
         }
         return out
     }
@@ -290,7 +324,10 @@ object UsagePageParser {
         val path = lower.substringBefore('?').substringBefore('#')
         val mimeLower = mimeHint.lowercase()
         val titleLower = titleHint.lowercase()
+        val isExplicitImgExt = path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") ||
+            path.endsWith(".webp") || path.endsWith(".gif")
         val kind = when {
+            isExplicitImgExt -> GeminiMediaKind.IMAGE
             mimeLower.startsWith("audio/") -> when {
                 lower.contains("podcast") || titleLower.contains("podcast") -> GeminiMediaKind.PODCAST
                 lower.contains("voiceover") || titleLower.contains("voiceover") -> GeminiMediaKind.VOICEOVER
@@ -314,7 +351,6 @@ object UsagePageParser {
                 lower.contains("contrib.googleusercontent.com/") ||
                 lower.contains("contribution.usercontent.google.com/") ||
                 lower.contains("storage.googleapis.com/") ||
-                path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".webp") ||
                 mimeLower.startsWith("image/") -> GeminiMediaKind.IMAGE
             else -> return
         }

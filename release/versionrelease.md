@@ -1,3 +1,30 @@
+# AIO Mobile v0.3.2 — Version Release Notes
+
+- **App Name:** AIO Mobile
+- **Application ID:** `com.aistudio.aiomobile.vxqrtn`
+- **Version:** `0.3.2` (`versionCode` `15`)
+- **Min / Target / Compile SDK:** `27` / `36` / `36`
+- **Artifact:** `release/aiov0.3.2.apk`
+- **Size:** `6,863,835` bytes (~6.55 MB, R8 minified & resource-shrunk)
+- **SHA-256:** `78d8ce7691e1d2b734cdc0c0d6394c7a4abcc08f1b52536531f4e6f2566ca12f`
+- **DEX Layout:** Single DEX (`classes.dex`, 11,210,384 bytes uncompressed)
+- **Signature Verification:** `apksigner verify --verbose` passed (APK Signature Scheme v2, 1 signer — default debug keystore `a25a658c3562a36a69aa0073df19e0692f67c9691d217fad2bfefdf0aa6e8a2c`, same cert as v0.3.1 for seamless in-place upgrades)
+
+## What Changed in v0.3.2 (Web Session Song Generation & Media Playback Fixes)
+
+- **Accurate Connection Status:** Fixed chat status rewriting `"Waiting for Gemini…"` back to `"Connecting…"`, tightened bootstrap token timeouts, and transitioned to `"Generating response…"` as soon as stream headers arrive.
+- **Duplicate Card & Link Elimination:** Extracted structured media before bare-text URL fallbacks, canonicalized media dedupe keys (stripping CDN size suffixes only for matching), stopped appending duplicate raw loopback markdown links into message text, and merged/upgraded media items by `id` across the parser, adapter, engine, and chat UI.
+- **Cover Art & Audio Classification Fixes:** Prevented cover/thumbnail URLs from inheriting audio/video MIME hints or appearing as duplicate tracks, stopped audio URLs from ever being picked as cover art, preserved `audio/x-music` hints for songs, and tightened media host allowlists.
+- **Reliable Cross-Process Media Proxy & Playback:** Switched live proxy tokens from random UUIDs to deterministic ID-based tokens, added cross-process file locking with atomic `fsync` writes for `aio_media_refs.json`, guarded loopback URLs against double-wrapping, improved magic-byte MIME sniffing (M4A/M4B, AAC ADTS, GIF), failed fast on kind/MIME mismatches, and loaded images/cover art directly via `ensureMediaCached` with Retry refresh support.
+
+## Verification Summary
+- `compile_applet` — Passed.
+- `:gemini-protocol:test` — Passed (26/26).
+- `:app:testDebugUnitTest` (`Step4MediaPipelineTest`, `AioWorkerAndTimelineFixesTest`, `Phase0SecurityHardeningTest`) — Passed.
+- `:app:assembleRelease` + `aapt2 dump badging` + `apksigner verify --verbose` — Passed (single `classes.dex`, V2 signed, prohibited permissions absent).
+
+---
+
 # AIO Mobile v0.3.1 — Version Release Notes
 
 - **App Name:** AIO Mobile

@@ -283,21 +283,6 @@ class FramedStreamParser(
                 rememberedStreamMimeHint = frameMimeHint
             }
             val streamMimeHint = frameMimeHint.ifBlank { rememberedStreamMimeHint }
-            if (rawCumulativeText.isNotBlank() &&
-                (rawCumulativeText.contains("http", ignoreCase = true) ||
-                    rawCumulativeText.contains("data:", ignoreCase = true) ||
-                    rawCumulativeText.contains("googleusercontent.com", ignoreCase = true) ||
-                    rawCumulativeText.contains("/rd-gg", ignoreCase = true) ||
-                    rawCumulativeText.contains("/gg-dl/", ignoreCase = true))
-            ) {
-                extractMediaFromText(rawCumulativeText, streamMimeHint).forEach { item ->
-                    val existing = discoveredMedia[item.id]
-                    if (existing == null || (existing.kind == GeminiMediaKind.IMAGE && item.kind != GeminiMediaKind.IMAGE)) {
-                        discoveredMedia[item.id] = item
-                        out += ParsedStreamItem.MediaFound(item)
-                    }
-                }
-            }
             val cumulativeText = GeminiTextSanitizer.sanitizeStreamingText(rawCumulativeText)
             if (cumulativeText.isNotEmpty() || differ.currentText().isNotEmpty()) {
                 val prev = differ.currentText()
@@ -317,16 +302,21 @@ class FramedStreamParser(
                 }
             }
 
-            // 5. Media (images, audio, music, voiceover, podcast, video across structured slots & objects)
-            val mediaItems = extractMediaItems(primaryCand, innerRoot, streamMimeHint)
-            mediaItems.forEach { item ->
-                val existing = discoveredMedia[item.id]
-                if (existing == null ||
-                    (existing.kind == GeminiMediaKind.IMAGE && item.kind != GeminiMediaKind.IMAGE) ||
-                    (existing.coverArtUrl.isBlank() && item.coverArtUrl.isNotBlank())
-                ) {
-                    discoveredMedia[item.id] = item
-                    out += ParsedStreamItem.MediaFound(item)
+            // 5. Structured media FIRST (explicit audio/music/video MIME slots win over bare URL heuristics)
+            val structuredMedia = extractMediaItems(primaryCand, innerRoot, streamMimeHint)
+            structuredMedia.forEach { item ->
+                recordDiscoveredMedia(item, out)
+            }
+            // Fallback: scan raw text for media URLs not already emitted from structured slots
+            if (rawCumulativeText.isNotBlank() &&
+                (rawCumulativeText.contains("http", ignoreCase = true) ||
+                    rawCumulativeText.contains("data:", ignoreCase = true) ||
+                    rawCumulativeText.contains("googleusercontent.com", ignoreCase = true) ||
+                    rawCumulativeText.contains("/rd-gg", ignoreCase = true) ||
+                    rawCumulativeText.contains("/gg-dl/", ignoreCase = true))
+            ) {
+                extractMediaFromText(rawCumulativeText, streamMimeHint).forEach { item ->
+                    recordDiscoveredMedia(item, out)
                 }
             }
 
@@ -343,6 +333,52 @@ class FramedStreamParser(
             }
         }
         return out
+    }
+
+    private fun recordDiscoveredMedia(item: GeminiMediaItem, out: MutableList<ParsedStreamItem>) {
+        val canonicalKey = canonicalMediaKey(item.url)
+        val existingEntry = discoveredMedia.entries.firstOrNull { (k, v) ->
+            k == item.id || canonicalMediaKey(v.url) == canonicalKey
+        }
+        if (existingEntry == null) {
+            discoveredMedia[item.id] = item
+            out += ParsedStreamItem.MediaFound(item)
+            return
+        }
+        val existing = existingEntry.value
+        val upgradeKind = existing.kind == GeminiMediaKind.IMAGE && item.kind != GeminiMediaKind.IMAGE
+        val addCover = existing.coverArtUrl.isBlank() && item.coverArtUrl.isNotBlank() &&
+            canonicalMediaKey(item.coverArtUrl) != canonicalKey
+        val upgradeTitle = (existing.title.isBlank() || existing.title.equals(existing.kind.name, ignoreCase = true)) &&
+            item.title.isNotBlank() && !item.title.equals(item.kind.name, ignoreCase = true)
+        if (upgradeKind || addCover || upgradeTitle) {
+            val merged = existing.copy(
+                kind = if (upgradeKind) item.kind else existing.kind,
+                mimeType = if (upgradeKind && item.mimeType.isNotBlank()) item.mimeType else existing.mimeType,
+                coverArtUrl = if (addCover) item.coverArtUrl else existing.coverArtUrl,
+                title = if (upgradeTitle) item.title else existing.title
+            )
+            if (merged != existing) {
+                discoveredMedia[existingEntry.key] = merged
+                out += ParsedStreamItem.MediaFound(merged)
+            }
+        }
+    }
+
+    private fun canonicalMediaKey(url: String): String {
+        val norm = GeminiTextSanitizer.normalizeCandidateMediaUrl(url)
+        if (norm.startsWith("data:", ignoreCase = true)) return norm.take(120)
+        val withoutFrag = norm.substringBefore('#').substringBefore('?')
+        val lower = withoutFrag.lowercase()
+        val isGoogleCdn = lower.contains("googleusercontent.com") ||
+            lower.contains("usercontent.google.com") ||
+            lower.contains("ggpht.com")
+        return if (isGoogleCdn) {
+            // Only strip trailing Google resize parameters like =s512, =w1024-h1024, =s0
+            withoutFrag.replace(Regex("""=[swh]\d+[^/]*$"""), "").lowercase()
+        } else {
+            withoutFrag.lowercase()
+        }
     }
 
     private fun emitStatusIfChanged(label: String, out: MutableList<ParsedStreamItem>) {
@@ -574,6 +610,23 @@ class FramedStreamParser(
         return found
     }
 
+    private fun isExplicitImageUrl(url: String): Boolean {
+        val low = url.lowercase()
+        if (low.startsWith("data:image/")) return true
+        val path = low.substringBefore('?').substringBefore('#')
+        return path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") ||
+            path.endsWith(".webp") || path.endsWith(".gif")
+    }
+
+    private fun isExplicitAudioOrVideoUrl(url: String): Boolean {
+        val low = url.lowercase()
+        if (low.startsWith("data:audio/") || low.startsWith("data:video/")) return true
+        val path = low.substringBefore('?').substringBefore('#')
+        return path.endsWith(".mp3") || path.endsWith(".m4a") || path.endsWith(".wav") ||
+            path.endsWith(".ogg") || path.endsWith(".aac") || path.endsWith(".opus") ||
+            path.endsWith(".flac") || path.endsWith(".mp4") || path.endsWith(".webm")
+    }
+
     private fun scanJsonForMedia(
         element: JsonElement,
         out: MutableList<GeminiMediaItem>,
@@ -587,15 +640,36 @@ class FramedStreamParser(
                 val stringPrimitives = element.mapNotNull {
                     (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim()
                 }
-                val detectedMime = stringPrimitives.firstOrNull { str ->
+                val rawDetectedMime = stringPrimitives.firstOrNull { str ->
                     val low = str.lowercase()
                     low.startsWith("image/") || low.startsWith("audio/") || low.startsWith("video/")
-                }.orEmpty().ifBlank { siblingMimeHint }
+                }.orEmpty()
+                val detectedMime = if (siblingMimeHint.equals("audio/x-music", ignoreCase = true) &&
+                    rawDetectedMime.startsWith("audio/", ignoreCase = true)
+                ) siblingMimeHint else rawDetectedMime.ifBlank { siblingMimeHint }
+                val isAudioOrVideo = detectedMime.startsWith("audio/", ignoreCase = true) ||
+                    detectedMime.startsWith("video/", ignoreCase = true)
+                val primaryAudioUrl = if (isAudioOrVideo) {
+                    stringPrimitives.firstOrNull { str ->
+                        val low = str.lowercase()
+                        (low.startsWith("http://") || low.startsWith("https://")) &&
+                            !isExplicitImageUrl(low) &&
+                            (isExplicitAudioOrVideoUrl(low) ||
+                                low.contains("googleusercontent.com/gg") ||
+                                low.contains("googleusercontent.com/rd-gg") ||
+                                low.contains("contribution.usercontent.google.com/"))
+                    }
+                } else null
+                // Only pick an explicit image URL (never the audio URL itself!) as cover art.
                 val detectedCover = stringPrimitives.firstOrNull { str ->
                     val low = str.lowercase()
                     (low.startsWith("http://") || low.startsWith("https://")) &&
-                        (low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".webp") ||
-                            low.contains("googleusercontent.com/gg") || low.contains("googleusercontent.com/rd-gg"))
+                        str != primaryAudioUrl &&
+                        !isExplicitAudioOrVideoUrl(low) &&
+                        !GeminiTextSanitizer.isIgnoredMediaUrl(low) &&
+                        (isExplicitImageUrl(low) ||
+                            (primaryAudioUrl != null &&
+                                (low.contains("googleusercontent.com/gg") || low.contains("googleusercontent.com/rd-gg"))))
                 }.orEmpty().ifBlank { siblingCoverHint }
                 val detectedTitle = stringPrimitives.firstOrNull { str ->
                     str.length in 3..80 &&
@@ -612,6 +686,14 @@ class FramedStreamParser(
                         !str.contains("/")
                 }.orEmpty().ifBlank { siblingTitleHint }
                 element.forEach { child ->
+                    val childStr = (child as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+                    // Do not emit an audio/video item's cover image URL as a duplicate audio/video card!
+                    if (isAudioOrVideo && childStr.isNotEmpty() && detectedCover.isNotEmpty() && childStr == detectedCover) {
+                        return@forEach
+                    }
+                    if (isAudioOrVideo && childStr.isNotEmpty() && isExplicitImageUrl(childStr) && !isExplicitAudioOrVideoUrl(childStr)) {
+                        return@forEach
+                    }
                     scanJsonForMedia(child, out, urlsSeen, detectedTitle, detectedCover, detectedMime)
                 }
             }
@@ -622,13 +704,20 @@ class FramedStreamParser(
                 val objCover = listOf("coverArtUrl", "coverUrl", "cover", "thumbnail", "thumbnailUrl", "poster").firstNotNullOfOrNull { k ->
                     (element[k] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let {
                         val norm = GeminiTextSanitizer.normalizeCandidateMediaUrl(it)
-                        if (norm.startsWith("http://") || norm.startsWith("https://")) norm else null
+                        if ((norm.startsWith("http://") || norm.startsWith("https://")) && !isExplicitAudioOrVideoUrl(norm)) norm else null
                     }
                 }.orEmpty().ifBlank { siblingCoverHint }
-                val objMime = listOf("mimeType", "mime_type", "contentType", "type").firstNotNullOfOrNull { k ->
+                val rawObjMime = listOf("mimeType", "mime_type", "contentType", "type").firstNotNullOfOrNull { k ->
                     (element[k] as? JsonPrimitive)?.takeIf { it.isString && it.content.contains('/') }?.content?.trim()
-                }.orEmpty().ifBlank { siblingMimeHint }
-                element.values.forEach { child ->
+                }.orEmpty()
+                val objMime = if (siblingMimeHint.equals("audio/x-music", ignoreCase = true) &&
+                    rawObjMime.startsWith("audio/", ignoreCase = true)
+                ) siblingMimeHint else rawObjMime.ifBlank { siblingMimeHint }
+                val isAudioOrVideo = objMime.startsWith("audio/", ignoreCase = true) ||
+                    objMime.startsWith("video/", ignoreCase = true)
+                val coverKeys = setOf("coverarturl", "coverurl", "cover", "thumbnail", "thumbnailurl", "poster")
+                element.entries.forEach { (k, child) ->
+                    if (isAudioOrVideo && k.lowercase() in coverKeys) return@forEach
                     scanJsonForMedia(child, out, urlsSeen, objTitle, objCover, objMime)
                 }
             }
@@ -669,6 +758,9 @@ class FramedStreamParser(
         val pathWithoutQuery = lower.substringBefore('?').substringBefore('#')
         val mimeLower = mimeHint.lowercase()
         val titleLower = siblingTitleHint.lowercase()
+        val isExplicitImgExt = pathWithoutQuery.endsWith(".png") || pathWithoutQuery.endsWith(".jpg") ||
+            pathWithoutQuery.endsWith(".jpeg") || pathWithoutQuery.endsWith(".webp") ||
+            pathWithoutQuery.endsWith(".gif")
         val isGoogleMediaHost = lower.contains("googleusercontent.com/gg") ||
             lower.contains("googleusercontent.com/rd-gg") ||
             lower.contains("googleusercontent.com/aida") ||
@@ -676,7 +768,9 @@ class FramedStreamParser(
             lower.contains("contribution.usercontent.google.com/") ||
             lower.contains("storage.googleapis.com/")
         val kind = when {
-            // Respect explicit audio/video MIME types FIRST so gg/rd-gg audio streams aren't misclassified as images
+            // Explicit image data URIs or extensions always win over inherited audio/video hints
+            lower.startsWith("data:image/") || isExplicitImgExt -> GeminiMediaKind.IMAGE
+            // Respect explicit audio/video MIME types so gg/rd-gg audio streams aren't misclassified as images
             lower.startsWith("data:audio/") || mimeLower.startsWith("audio/") -> when {
                 lower.contains("podcast") || titleLower.contains("podcast") -> GeminiMediaKind.PODCAST
                 lower.contains("voiceover") || titleLower.contains("voiceover") -> GeminiMediaKind.VOICEOVER
@@ -697,31 +791,49 @@ class FramedStreamParser(
                 pathWithoutQuery.endsWith(".flac") -> GeminiMediaKind.AUDIO
             pathWithoutQuery.endsWith(".mp4") || pathWithoutQuery.endsWith(".webm") ||
                 (lower.contains("veo") && (lower.contains("googleusercontent.com") || lower.contains("usercontent.google.com"))) -> GeminiMediaKind.VIDEO
-            lower.startsWith("data:image/") ||
-                isGoogleMediaHost ||
+            isGoogleMediaHost ||
                 lower.contains("generated_image") ||
-                pathWithoutQuery.endsWith(".png") || pathWithoutQuery.endsWith(".jpg") ||
-                pathWithoutQuery.endsWith(".jpeg") || pathWithoutQuery.endsWith(".webp") ||
                 mimeLower.startsWith("image/") -> GeminiMediaKind.IMAGE
             else -> null
         } ?: return
 
-        if (!urlsSeen.add(raw)) return
+        val canonicalKey = canonicalMediaKey(raw)
+        if (!urlsSeen.add(canonicalKey)) return
         val mime = when {
+            kind == GeminiMediaKind.IMAGE -> when {
+                lower.startsWith("data:image/jpeg") || pathWithoutQuery.endsWith(".jpg") || pathWithoutQuery.endsWith(".jpeg") -> "image/jpeg"
+                pathWithoutQuery.endsWith(".webp") -> "image/webp"
+                pathWithoutQuery.endsWith(".gif") -> "image/gif"
+                else -> "image/png"
+            }
             mimeLower == "audio/x-music" -> "audio/mpeg"
-            mimeLower.startsWith("image/") || mimeLower.startsWith("audio/") || mimeLower.startsWith("video/") -> mimeLower
-            kind == GeminiMediaKind.IMAGE -> if (lower.startsWith("data:image/jpeg") || pathWithoutQuery.endsWith(".jpg") || pathWithoutQuery.endsWith(".jpeg")) "image/jpeg" else "image/png"
+            mimeLower.startsWith("audio/") || mimeLower.startsWith("video/") -> mimeLower
             kind == GeminiMediaKind.VIDEO -> "video/mp4"
-            else -> if (pathWithoutQuery.endsWith(".wav")) "audio/wav" else if (pathWithoutQuery.endsWith(".m4a")) "audio/mp4" else "audio/mpeg"
+            else -> when {
+                pathWithoutQuery.endsWith(".wav") -> "audio/wav"
+                pathWithoutQuery.endsWith(".m4a") -> "audio/mp4"
+                pathWithoutQuery.endsWith(".ogg") -> "audio/ogg"
+                pathWithoutQuery.endsWith(".flac") -> "audio/flac"
+                pathWithoutQuery.endsWith(".aac") -> "audio/aac"
+                else -> "audio/mpeg"
+            }
         }
+        val cleanCover = if (kind != GeminiMediaKind.IMAGE && siblingCoverHint.isNotBlank()) {
+            val normCover = GeminiTextSanitizer.normalizeCandidateMediaUrl(siblingCoverHint)
+            if (normCover != raw &&
+                canonicalMediaKey(normCover) != canonicalKey &&
+                !isExplicitAudioOrVideoUrl(normCover) &&
+                !GeminiTextSanitizer.isIgnoredMediaUrl(normCover)
+            ) normCover else ""
+        } else ""
         val defaultTitle = kind.name.lowercase().replaceFirstChar { it.uppercase() }
         out += GeminiMediaItem(
-            id = shortHash(raw),
+            id = shortHash(canonicalKey),
             kind = kind,
             url = raw,
             mimeType = mime,
             title = siblingTitleHint.ifBlank { defaultTitle },
-            coverArtUrl = if (kind != GeminiMediaKind.IMAGE) siblingCoverHint else ""
+            coverArtUrl = cleanCover
         )
     }
 

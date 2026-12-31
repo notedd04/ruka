@@ -206,17 +206,42 @@ class AiTurnEngine(
         val stopReason: String = ""
     )
 
+    private fun dedupeMediaItems(items: List<GeminiMediaItem>): List<GeminiMediaItem> {
+        if (items.size <= 1) return items
+        val merged = LinkedHashMap<String, GeminiMediaItem>()
+        items.forEach { item ->
+            val key = item.id.ifBlank {
+                item.url.substringAfter("/stream/", item.url).substringBefore('?').substringBefore('#')
+            }
+            val prev = merged[key]
+            if (prev == null) {
+                merged[key] = item
+            } else {
+                val upgradeKind = prev.kind == com.example.gemini.protocol.GeminiMediaKind.IMAGE &&
+                    item.kind != com.example.gemini.protocol.GeminiMediaKind.IMAGE
+                val addCover = prev.coverArtUrl.isBlank() && item.coverArtUrl.isNotBlank() &&
+                    item.coverArtUrl != item.url
+                val upgradeTitle = (prev.title.isBlank() || prev.title.equals(prev.kind.name, ignoreCase = true)) &&
+                    item.title.isNotBlank() && !item.title.equals(item.kind.name, ignoreCase = true)
+                merged[key] = prev.copy(
+                    kind = if (upgradeKind) item.kind else prev.kind,
+                    mimeType = if (upgradeKind && item.mimeType.isNotBlank()) item.mimeType else prev.mimeType,
+                    coverArtUrl = if (addCover) item.coverArtUrl else prev.coverArtUrl,
+                    title = if (upgradeTitle) item.title else prev.title
+                )
+            }
+        }
+        return merged.values.toList()
+    }
+
     private fun mergeMediaItems(
         target: MutableList<GeminiMediaItem>,
         incoming: List<GeminiMediaItem>
     ) {
         if (incoming.isEmpty()) return
-        val seen = target.mapTo(HashSet()) { "${it.id}::${it.url}" }
-        incoming.forEach { item ->
-            if (seen.add("${item.id}::${item.url}")) {
-                target.add(item)
-            }
-        }
+        val merged = dedupeMediaItems(target + incoming)
+        target.clear()
+        target.addAll(merged)
     }
 
     @Volatile
@@ -1410,7 +1435,7 @@ class AiTurnEngine(
                     switchNotice = modelSwitchNotice,
                     allowAutoFallback = allowAutoFallback,
                     invokedPlanCreateTool = loopOutcome.invokedPlanCreateTool,
-                    mediaItems = collectedMediaItems.distinctBy { it.id + ":" + it.url },
+                    mediaItems = dedupeMediaItems(collectedMediaItems),
                     preferSingleRunnableOutput = preferSingleRunnableOutput,
                     turnCheckpointId = turnCheckpoint?.checkpointId.orEmpty(),
                     executionProfile = ModelExecutionProfile.resolve(postLoopModel),
@@ -3049,7 +3074,7 @@ class AiTurnEngine(
             finalModel = currentLoopModel,
             finalAdapter = currentLoopAdapter,
             updatedSystemPrompt = currentLoopSystemPrompt,
-            mediaItems = aggregatedMediaItems.distinctBy { "${it.id}::${it.url}" },
+            mediaItems = dedupeMediaItems(aggregatedMediaItems),
             stopReason = latestStopReason
         )
     }
@@ -3855,7 +3880,7 @@ class AiTurnEngine(
         }
 
         val tokenEstimate = (cleanedFinalContent.length / 4).coerceAtLeast(1)
-        val distinctFinalMedia = workingMediaItems.distinctBy { "${it.id}::${it.url}" }
+        val distinctFinalMedia = dedupeMediaItems(workingMediaItems)
         val citationsJson = if (distinctFinalMedia.isNotEmpty()) {
             serializeMessageExtrasJson(citations, distinctFinalMedia)
         } else {

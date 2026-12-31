@@ -106,9 +106,9 @@ class WebSessionGeminiClient(
             h == "drive.google.com" || h == "docs.google.com" ||
             h == "google.com" || h == "www.google.com" ||
             (h.startsWith("lh") && h.endsWith(".google.com")) ||
-            h.endsWith("googleusercontent.com") ||
+            h == "googleusercontent.com" || h.endsWith(".googleusercontent.com") ||
             h == "usercontent.google.com" || h.endsWith(".usercontent.google.com") ||
-            h.endsWith("ggpht.com")
+            h == "ggpht.com" || h.endsWith(".ggpht.com")
     }
 
     /** Returns an OkHttpClient configured with session cookies for proxy / downloader reuse. */
@@ -401,7 +401,6 @@ class WebSessionGeminiClient(
                     val parser = FramedStreamParser()
                     var currentHandle = req.conversation ?: ConversationHandle()
                     val collectedMedia = mutableListOf<GeminiMediaItem>()
-                    val collectedMediaKeys = LinkedHashSet<String>()
                     var firstTokenMs: Long? = null
                     var bytesRead = 0L
                     var lastUiEmitMs = 0L
@@ -422,10 +421,33 @@ class WebSessionGeminiClient(
                     }
 
                     suspend fun recordMediaItem(item: GeminiMediaItem) {
-                        val key = "${item.id}::${item.url}"
-                        if (collectedMediaKeys.add(key)) {
+                        val existingIdx = collectedMedia.indexOfFirst {
+                            it.id == item.id || it.url.substringBefore('?').substringBefore('#')
+                                .equals(item.url.substringBefore('?').substringBefore('#'), ignoreCase = true)
+                        }
+                        if (existingIdx < 0) {
                             collectedMedia += item
                             send(GeminiEvent.Media(item))
+                            return
+                        }
+                        val existing = collectedMedia[existingIdx]
+                        val upgradeKind = existing.kind == com.example.gemini.protocol.GeminiMediaKind.IMAGE &&
+                            item.kind != com.example.gemini.protocol.GeminiMediaKind.IMAGE
+                        val addCover = existing.coverArtUrl.isBlank() && item.coverArtUrl.isNotBlank() &&
+                            item.coverArtUrl != existing.url
+                        val upgradeTitle = (existing.title.isBlank() || existing.title.equals(existing.kind.name, ignoreCase = true)) &&
+                            item.title.isNotBlank() && !item.title.equals(item.kind.name, ignoreCase = true)
+                        if (upgradeKind || addCover || upgradeTitle) {
+                            val merged = existing.copy(
+                                kind = if (upgradeKind) item.kind else existing.kind,
+                                mimeType = if (upgradeKind && item.mimeType.isNotBlank()) item.mimeType else existing.mimeType,
+                                coverArtUrl = if (addCover) item.coverArtUrl else existing.coverArtUrl,
+                                title = if (upgradeTitle) item.title else existing.title
+                            )
+                            if (merged != existing) {
+                                collectedMedia[existingIdx] = merged
+                                send(GeminiEvent.Media(merged))
+                            }
                         }
                     }
 
@@ -447,6 +469,8 @@ class WebSessionGeminiClient(
                                 )
                                 return@use
                             }
+
+                            emitLiveStatus("Generating response…", StreamPhase.GENERATING)
 
                             val source = resp.body?.byteStream()
                             if (source == null) {
@@ -1119,7 +1143,10 @@ class WebSessionGeminiClient(
         if (!forceRefresh) {
             tokensByAccount[accountId]?.let { return BootstrapParseResult.Success(it) }
         }
-        val client = httpClientForAccount(accountId)
+        val client = httpClientForAccount(accountId).newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .build()
         val req = Request.Builder().url(GeminiProtocolConstants.ENDPOINT_APP).get().build()
         return runCatching {
             client.newCall(req).execute().use { resp ->

@@ -427,6 +427,54 @@ class GeminiProtocolTests {
         assertEquals(GeminiMediaKind.MUSIC, item.kind)
     }
 
+    @Test
+    fun framedStreamParser_musicArrayWithCoverDoesNotDuplicateOrMisclassifyCoverAsMusic() {
+        val parser = FramedStreamParser()
+        val audioUrl = "https://lh3.googleusercontent.com/gg/song_audio_42"
+        val coverUrl = "https://lh3.googleusercontent.com/gg/song_cover_42.png"
+        val inner = """[null,["c_song_dedup","r_sd1"],null,null,[["rc_sd1",["Here is your song http://googleusercontent.com/music_generation_content/0"],null,null,null,null,null,null,null,null,null,null,["$audioUrl","audio/mpeg","$coverUrl","Midnight Drive"]]]]"""
+        val wire = ")]}'\n" + wrapWrb(inner) + "\n" + wrapWrb(inner) + "\n"
+        val items = parser.feedChunk(wire) + parser.finish()
+        val emitted = items.filterIsInstance<ParsedStreamItem.MediaFound>().map { it.item }
+        val finalMedia = parser.currentMedia()
+
+        assertEquals("Expected exactly 1 media item, got $finalMedia", 1, finalMedia.size)
+        assertEquals("Expected only 1 MediaFound emission across duplicate frames, got $emitted", 1, emitted.size)
+        assertEquals(GeminiMediaKind.MUSIC, finalMedia.first().kind)
+        assertEquals(audioUrl, finalMedia.first().url)
+        assertEquals(coverUrl, finalMedia.first().coverArtUrl)
+        assertEquals("Midnight Drive", finalMedia.first().title)
+    }
+
+    @Test
+    fun framedStreamParser_musicArrayWithoutSeparateCoverNeverUsesAudioUrlAsCoverArt() {
+        val parser = FramedStreamParser()
+        val audioUrl = "https://lh3.googleusercontent.com/rd-gg-dl/song_only_99"
+        val inner = """[null,["c_song_nocover","r_nc1"],null,null,[["rc_nc1",["Here is your song $audioUrl"],null,null,null,null,null,null,null,null,null,null,["$audioUrl","audio/mpeg","Solo Track"]]]]"""
+        val wire = ")]}'\n" + wrapWrb(inner) + "\n"
+        parser.feedChunk(wire)
+        parser.finish()
+        val finalMedia = parser.currentMedia()
+
+        assertEquals("Expected 1 music item without duplicate IMAGE from raw text, got $finalMedia", 1, finalMedia.size)
+        assertEquals(GeminiMediaKind.MUSIC, finalMedia.first().kind)
+        assertEquals("Audio URL must never be used as its own coverArtUrl", "", finalMedia.first().coverArtUrl)
+    }
+
+    @Test
+    fun usagePageParser_musicObjectSkipsCoverKeyAsStandaloneTrack() {
+        val audioUrl = "https://lh3.googleusercontent.com/rd-gg-dl/hist_track_55"
+        val coverUrl = "https://lh3.googleusercontent.com/gg/hist_cover_55.jpg"
+        val historyBatchInner = """[[[["c_hist_cov","r_hc1"],null,[["Make a song"]],[[["rc_hc1",["Here is your song"],null,null,null,null,null,null,null,null,null,null,[{"url":"$audioUrl","mimeType":"audio/mpeg","coverArtUrl":"$coverUrl","title":"Starlight"}]]]]]]]"""
+        val wire = ")]}'\n" + "[[\"wrb.fr\",\"hNvQHb\",\"" + historyBatchInner.replace("\\", "\\\\").replace("\"", "\\\"") + "\"]]\n"
+        val turns = UsagePageParser.parseChatHistoryBatchResponse(wire)
+        val assistant = turns.firstOrNull { !it.isUser }
+        assertNotNull(assistant)
+        assertEquals("Expected 1 track (coverArtUrl skipped as separate card), got ${assistant!!.mediaItems}", 1, assistant.mediaItems.size)
+        assertEquals(GeminiMediaKind.MUSIC, assistant.mediaItems.first().kind)
+        assertEquals(audioUrl, assistant.mediaItems.first().url)
+    }
+
     private fun wrapWrb(innerJson: String): String {
         val escaped = innerJson.replace("\\", "\\\\").replace("\"", "\\\"")
         return "[[\"wrb.fr\",null,\"$escaped\"]]"

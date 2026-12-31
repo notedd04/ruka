@@ -407,20 +407,36 @@ class UnifiedGeminiProviderAdapter(
                         send(NormalizedStreamEvent.Delta(reasoningDelta = event.delta))
                     }
                     is GeminiEvent.Media -> {
-                        val playableUrl = localMediaProxy.registerPlayableUrl(activeAcct.id, event.item)
-                        val proxiedItem = event.item.copy(url = playableUrl)
-                        if (mediaItems.none { it.id == proxiedItem.id && it.url == proxiedItem.url }) {
+                        val existingIdx = mediaItems.indexOfFirst { it.id == event.item.id }
+                        if (existingIdx < 0) {
+                            val playableUrl = localMediaProxy.registerPlayableUrl(activeAcct.id, event.item)
+                            val proxiedItem = event.item.copy(url = playableUrl)
                             mediaItems.add(proxiedItem)
+                            val readyLabel = when (proxiedItem.kind) {
+                                GeminiMediaKind.MUSIC -> "Track ready"
+                                GeminiMediaKind.PODCAST -> "Podcast ready"
+                                GeminiMediaKind.VOICEOVER -> "Voiceover ready"
+                                GeminiMediaKind.AUDIO -> "Audio ready"
+                                GeminiMediaKind.VIDEO -> "Video ready"
+                                GeminiMediaKind.IMAGE -> "Image ready"
+                            }
+                            send(NormalizedStreamEvent.Status(phase = "MEDIA", message = readyLabel))
+                        } else {
+                            val existing = mediaItems[existingIdx]
+                            val upgradeKind = existing.kind == GeminiMediaKind.IMAGE && event.item.kind != GeminiMediaKind.IMAGE
+                            val addCover = existing.coverArtUrl.isBlank() && event.item.coverArtUrl.isNotBlank() &&
+                                event.item.coverArtUrl != event.item.url
+                            val upgradeTitle = (existing.title.isBlank() || existing.title.equals(existing.kind.name, ignoreCase = true)) &&
+                                event.item.title.isNotBlank() && !event.item.title.equals(event.item.kind.name, ignoreCase = true)
+                            if (upgradeKind || addCover || upgradeTitle) {
+                                mediaItems[existingIdx] = existing.copy(
+                                    kind = if (upgradeKind) event.item.kind else existing.kind,
+                                    mimeType = if (upgradeKind && event.item.mimeType.isNotBlank()) event.item.mimeType else existing.mimeType,
+                                    coverArtUrl = if (addCover) event.item.coverArtUrl else existing.coverArtUrl,
+                                    title = if (upgradeTitle) event.item.title else existing.title
+                                )
+                            }
                         }
-                        val readyLabel = when (proxiedItem.kind) {
-                            GeminiMediaKind.MUSIC -> "Track ready"
-                            GeminiMediaKind.PODCAST -> "Podcast ready"
-                            GeminiMediaKind.VOICEOVER -> "Voiceover ready"
-                            GeminiMediaKind.AUDIO -> "Audio ready"
-                            GeminiMediaKind.VIDEO -> "Video ready"
-                            GeminiMediaKind.IMAGE -> "Image ready"
-                        }
-                        send(NormalizedStreamEvent.Status(phase = "MEDIA", message = readyLabel))
                     }
                     is GeminiEvent.ConversationUpdated -> {
                         finalHandle = event.handle
@@ -451,43 +467,45 @@ class UnifiedGeminiProviderAdapter(
                             )
                         }
                         val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                        // Merge any late/history-recovered media items included on Done
+                        // Merge/upgrade any late or history-recovered media items strictly by ID
                         event.media.forEach { item ->
-                            val alreadyPresent = mediaItems.any { it.id == item.id }
-                            if (!alreadyPresent) {
+                            val existingIdx = mediaItems.indexOfFirst { it.id == item.id }
+                            if (existingIdx < 0) {
                                 val playableUrl = localMediaProxy.registerPlayableUrl(activeAcct.id, item)
                                 mediaItems.add(item.copy(url = playableUrl))
+                            } else {
+                                val existing = mediaItems[existingIdx]
+                                val upgradeKind = existing.kind == GeminiMediaKind.IMAGE && item.kind != GeminiMediaKind.IMAGE
+                                val addCover = existing.coverArtUrl.isBlank() && item.coverArtUrl.isNotBlank() &&
+                                    item.coverArtUrl != item.url
+                                val upgradeTitle = (existing.title.isBlank() || existing.title.equals(existing.kind.name, ignoreCase = true)) &&
+                                    item.title.isNotBlank() && !item.title.equals(item.kind.name, ignoreCase = true)
+                                if (upgradeKind || addCover || upgradeTitle) {
+                                    mediaItems[existingIdx] = existing.copy(
+                                        kind = if (upgradeKind) item.kind else existing.kind,
+                                        mimeType = if (upgradeKind && item.mimeType.isNotBlank()) item.mimeType else existing.mimeType,
+                                        coverArtUrl = if (addCover) item.coverArtUrl else existing.coverArtUrl,
+                                        title = if (upgradeTitle) item.title else existing.title
+                                    )
+                                }
                             }
                         }
                         val baseText = GeminiTextSanitizer.sanitizeFinalText(
                             event.finalText.ifBlank { accumulatedText.toString() }
                         )
-                        val resultText = buildString {
-                            append(baseText)
-                            mediaItems.forEach { media ->
-                                if (!contains(media.url)) {
-                                    append("\n\n")
-                                    when (media.kind) {
-                                        GeminiMediaKind.IMAGE -> append("![${media.title.ifBlank { "Generated Image" }}](${media.url})")
-                                        GeminiMediaKind.MUSIC -> append("[Music: ${media.title.ifBlank { "Track" }}](${media.url})")
-                                        GeminiMediaKind.VOICEOVER -> append("[Audio: ${media.title.ifBlank { "Voiceover" }}](${media.url})")
-                                        GeminiMediaKind.PODCAST -> append("[Podcast: ${media.title.ifBlank { "Episode" }}](${media.url})")
-                                        GeminiMediaKind.AUDIO -> append("[Audio: ${media.title.ifBlank { "Recording" }}](${media.url})")
-                                        GeminiMediaKind.VIDEO -> append("[Video: ${media.title.ifBlank { "Clip" }}](${media.url})")
-                                    }
-                                }
-                            }
-                        }
+                        // Keep structured media in mediaItems (rendered once as GeminiMediaPlayerCard)
+                        // instead of duplicating raw localhost markdown links into resultText.
+                        val dedupedMedia = mediaItems.distinctBy { it.id }
                         send(
                             NormalizedStreamEvent.Completed(
-                                fullText = resultText,
+                                fullText = baseText,
                                 reasoningTrace = event.fullThought.ifBlank { reasoningTrace.toString() },
                                 actualModelId = event.modelUsed.ifBlank { effectiveModelId },
                                 providerId = ProviderId.GEMINI.id,
                                 routePath = "web_session",
                                 statusCode = 200,
                                 latencyMs = latency,
-                                mediaItems = mediaItems.toList()
+                                mediaItems = dedupedMedia
                             )
                         )
                     }

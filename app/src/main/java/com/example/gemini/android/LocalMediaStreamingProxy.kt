@@ -165,6 +165,17 @@ class LocalMediaStreamingProxy(
             runCatching { accountMimeFile(effectiveAccount, resolvedItem.id).delete() }
         }
 
+        if (isLoopbackProxyUrl(normItem.url)) {
+            val activePort = port
+            val urlPort = extractLoopbackPort(normItem.url)
+            val existingTok = extractStreamToken(normItem.url)
+            if (activePort > 0 && urlPort == activePort && existingTok.isNotBlank() &&
+                lookupRegisteredMedia(existingTok) != null && !invalidateCache
+            ) {
+                return normItem.url
+            }
+        }
+
         if (isLoopbackProxyUrl(resolvedItem.url)) {
             val cached = accountCacheFile(effectiveAccount, resolvedItem.id)
             if (!cached.exists() || cached.length() <= 0L) {
@@ -173,6 +184,8 @@ class LocalMediaStreamingProxy(
                     return registerLiveToken(durableFallback.accountId, durableFallback.item)
                 }
             }
+            // Do not persist a dead loopback URL back into durable refs or wrap it with a new random token.
+            return registerLiveToken(effectiveAccount, resolvedItem, persistTokenMapping = false)
         }
 
         if (!isLoopbackProxyUrl(resolvedItem.url) && !resolvedItem.url.startsWith("aio-media-ref://")) {
@@ -245,13 +258,21 @@ class LocalMediaStreamingProxy(
         return resolvedAccount.ifBlank { "default" } to resolvedItem
     }
 
+    private fun stableTokenFor(accountId: String, item: GeminiMediaItem): String =
+        sha256Hex("${accountId.ifBlank { "default" }}::${item.id}").take(32)
+
     private fun registerLiveToken(
         accountId: String,
         item: GeminiMediaItem,
         persistTokenMapping: Boolean = true
     ): String {
         val currentPort = ensureStarted()
-        val token = UUID.randomUUID().toString()
+        val token = if (!isLoopbackProxyUrl(item.url) && !item.url.startsWith("aio-media-ref://") && item.id.isNotBlank()) {
+            stableTokenFor(accountId, item)
+        } else {
+            val incomingTok = extractStreamToken(item.url)
+            incomingTok.ifBlank { stableTokenFor(accountId, item) }
+        }
         val now = System.currentTimeMillis()
         synchronized(registryLock) {
             pruneExpiredLocked(now)
@@ -719,6 +740,16 @@ class LocalMediaStreamingProxy(
                         error("Upstream returned non-media text response.")
                     }
                     detectedMime = sniffMimeFromHeaderAndBytes(rawContentType, headerSample, headerSampleLen)
+                    val expectsAudio = item.kind == GeminiMediaKind.AUDIO ||
+                        item.kind == GeminiMediaKind.MUSIC ||
+                        item.kind == GeminiMediaKind.VOICEOVER ||
+                        item.kind == GeminiMediaKind.PODCAST
+                    if (expectsAudio && detectedMime?.startsWith("image/") == true) {
+                        error("Expected audio stream but received image (${detectedMime})")
+                    }
+                    if (item.kind == GeminiMediaKind.IMAGE && (detectedMime?.startsWith("audio/") == true || detectedMime?.startsWith("video/") == true)) {
+                        error("Expected image but received ${detectedMime}")
+                    }
                 }
                 promoteTempToCache(tmpCache, cached)
                 if (!detectedMime.isNullOrBlank()) {
@@ -728,6 +759,8 @@ class LocalMediaStreamingProxy(
             } catch (t: Throwable) {
                 lastError = t
                 runCatching { tmpCache.delete() }
+                val isMismatch = t.message?.startsWith("Expected ") == true
+                if (isMismatch) break
                 if (attempt == 0 && accountId != "default") {
                     runBlocking { runCatching { webClient.rotateCookies(accountId) } }
                 }
@@ -853,8 +886,17 @@ class LocalMediaStreamingProxy(
             if (sample[4] == 'f'.code.toByte() && sample[5] == 't'.code.toByte() &&
                 sample[6] == 'y'.code.toByte() && sample[7] == 'p'.code.toByte()
             ) {
-                return "video/mp4"
+                val brand = String(sample, 8, 4, Charsets.US_ASCII)
+                return if (brand.startsWith("M4A", ignoreCase = true) || brand.startsWith("M4B", ignoreCase = true)) {
+                    "audio/mp4"
+                } else {
+                    "video/mp4"
+                }
             }
+        }
+        if (len >= 6) {
+            val sig6 = String(sample, 0, 6, Charsets.US_ASCII)
+            if (sig6 == "GIF87a" || sig6 == "GIF89a") return "image/gif"
         }
         if (len >= 4) {
             if (sample[0] == 'O'.code.toByte() && sample[1] == 'g'.code.toByte() &&
@@ -875,8 +917,10 @@ class LocalMediaStreamingProxy(
                 return "image/jpeg"
             }
         }
-        if (len >= 2 && sample[0] == 0xFF.toByte() && (sample[1].toInt() and 0xE0) == 0xE0) {
-            return "audio/mpeg"
+        if (len >= 2 && sample[0] == 0xFF.toByte()) {
+            val b1 = sample[1].toInt() and 0xFF
+            if ((b1 and 0xF6) == 0xF0) return "audio/aac"
+            if ((b1 and 0xE0) == 0xE0) return "audio/mpeg"
         }
         return null
     }
@@ -888,6 +932,10 @@ class LocalMediaStreamingProxy(
         val key = "$accountId::${item.id}"
         synchronized(durableRefsLock) {
             ensureDurableRefsFreshLocked()
+            val prev = durableRefs[key]
+            if (prev != null && prev.item == item && prev.accountId == accountId && durableRefsFile.exists()) {
+                return
+            }
             if (durableRefs.size >= MAX_DURABLE_REFS && !durableRefs.containsKey(key)) {
                 val oldestKey = durableRefs.keys.firstOrNull()
                 if (oldestKey != null) durableRefs.remove(oldestKey)
@@ -901,6 +949,9 @@ class LocalMediaStreamingProxy(
         if (token.isBlank() || refKey.isBlank()) return
         synchronized(durableRefsLock) {
             ensureDurableRefsFreshLocked()
+            if (durableTokens[token] == refKey && durableRefsFile.exists()) {
+                return
+            }
             if (durableTokens.size >= MAX_DURABLE_TOKENS && !durableTokens.containsKey(token)) {
                 val oldest = durableTokens.keys.firstOrNull()
                 if (oldest != null) durableTokens.remove(oldest)
@@ -1030,41 +1081,55 @@ class LocalMediaStreamingProxy(
 
     private fun writeDurableRefsToDiskLocked() {
         runCatching {
-            // Merge any entries written concurrently by :workstation_engine before saving.
-            if (durableRefsFile.exists()) {
-                loadDurableRefsFromDiskLocked(mergeWithInMemory = true)
-            }
             durableRefsFile.parentFile?.mkdirs()
-            val refsObj = JSONObject()
-            durableRefs.forEach { (k, reg) ->
-                refsObj.put(k, JSONObject().apply {
-                    put("accountId", reg.accountId)
-                    put("id", reg.item.id)
-                    put("kind", reg.item.kind.name)
-                    put("url", reg.item.url)
-                    put("title", reg.item.title)
-                    put("mimeType", reg.item.mimeType)
-                    put("coverArtUrl", reg.item.coverArtUrl)
-                    put("altText", reg.item.altText)
-                    put("registeredAtMillis", reg.registeredAtMillis)
-                })
+            val lockFile = File(durableRefsFile.parentFile, "${durableRefsFile.name}.lock")
+            java.io.RandomAccessFile(lockFile, "rw").use { raf ->
+                val channel = raf.channel
+                val fileLock = runCatching { channel.lock() }.getOrNull()
+                try {
+                    // Merge any entries written concurrently by :workstation_engine before saving.
+                    if (durableRefsFile.exists()) {
+                        loadDurableRefsFromDiskLocked(mergeWithInMemory = true)
+                    }
+                    val refsObj = JSONObject()
+                    durableRefs.forEach { (k, reg) ->
+                        refsObj.put(k, JSONObject().apply {
+                            put("accountId", reg.accountId)
+                            put("id", reg.item.id)
+                            put("kind", reg.item.kind.name)
+                            put("url", reg.item.url)
+                            put("title", reg.item.title)
+                            put("mimeType", reg.item.mimeType)
+                            put("coverArtUrl", reg.item.coverArtUrl)
+                            put("altText", reg.item.altText)
+                            put("registeredAtMillis", reg.registeredAtMillis)
+                        })
+                    }
+                    val tokensObj = JSONObject()
+                    durableTokens.forEach { (tok, refKey) ->
+                        tokensObj.put(tok, refKey)
+                    }
+                    val root = JSONObject().apply {
+                        put("refs", refsObj)
+                        put("tokens", tokensObj)
+                    }
+                    val uniqueSuffix = "${android.os.Process.myPid()}_${Thread.currentThread().id}_${System.nanoTime()}"
+                    val tmp = File(durableRefsFile.parentFile, "${durableRefsFile.name}.$uniqueSuffix.tmp")
+                    FileOutputStream(tmp).use { fos ->
+                        fos.write(root.toString().toByteArray(Charsets.UTF_8))
+                        fos.flush()
+                        runCatching { fos.fd.sync() }
+                    }
+                    if (!tmp.renameTo(durableRefsFile)) {
+                        tmp.copyTo(durableRefsFile, overwrite = true)
+                        tmp.delete()
+                    }
+                    lastDurableRefsModified = durableRefsFile.lastModified()
+                    lastDurableRefsLength = durableRefsFile.length()
+                } finally {
+                    runCatching { fileLock?.release() }
+                }
             }
-            val tokensObj = JSONObject()
-            durableTokens.forEach { (tok, refKey) ->
-                tokensObj.put(tok, refKey)
-            }
-            val root = JSONObject().apply {
-                put("refs", refsObj)
-                put("tokens", tokensObj)
-            }
-            val tmp = File(durableRefsFile.parentFile, "${durableRefsFile.name}.tmp")
-            tmp.writeText(root.toString(), Charsets.UTF_8)
-            if (!tmp.renameTo(durableRefsFile)) {
-                tmp.copyTo(durableRefsFile, overwrite = true)
-                tmp.delete()
-            }
-            lastDurableRefsModified = durableRefsFile.lastModified()
-            lastDurableRefsLength = durableRefsFile.length()
         }
     }
 

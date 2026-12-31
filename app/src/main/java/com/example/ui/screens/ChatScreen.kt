@@ -1548,40 +1548,69 @@ fun ChatScreen(
                                     )
                                 }
                                 val mediaItems = remember(msg.citationsJson) {
-                                    com.example.ui.components.parseMediaItemsJson(msg.citationsJson)
+                                    val parsed = com.example.ui.components.parseMediaItemsJson(msg.citationsJson)
+                                    val merged = LinkedHashMap<String, com.example.gemini.protocol.GeminiMediaItem>()
+                                    parsed.forEach { item ->
+                                        val key = item.id.ifBlank {
+                                            item.url.substringAfter("/stream/", item.url).substringBefore('?').substringBefore('#')
+                                        }
+                                        val prev = merged[key]
+                                        if (prev == null) {
+                                            merged[key] = item
+                                        } else {
+                                            val upgradeKind = prev.kind == com.example.gemini.protocol.GeminiMediaKind.IMAGE &&
+                                                item.kind != com.example.gemini.protocol.GeminiMediaKind.IMAGE
+                                            val addCover = prev.coverArtUrl.isBlank() && item.coverArtUrl.isNotBlank() &&
+                                                item.coverArtUrl != item.url
+                                            val upgradeTitle = (prev.title.isBlank() || prev.title.equals(prev.kind.name, ignoreCase = true)) &&
+                                                item.title.isNotBlank() && !item.title.equals(item.kind.name, ignoreCase = true)
+                                            merged[key] = prev.copy(
+                                                kind = if (upgradeKind) item.kind else prev.kind,
+                                                mimeType = if (upgradeKind && item.mimeType.isNotBlank()) item.mimeType else prev.mimeType,
+                                                coverArtUrl = if (addCover) item.coverArtUrl else prev.coverArtUrl,
+                                                title = if (upgradeTitle) item.title else prev.title
+                                            )
+                                        }
+                                    }
+                                    merged.values.toList()
                                 }
                                 val mediaMatchKeys = remember(mediaItems) {
                                     buildSet {
                                         mediaItems.forEach { item ->
-                                            add(item.url)
+                                            if (item.url.isNotBlank()) add(item.url)
                                             if (item.id.isNotBlank()) add(item.id)
                                             val tok = item.url.substringAfter("/stream/", "").substringBefore('?').substringBefore('#')
                                             if (tok.isNotBlank()) add(tok)
                                         }
                                     }
                                 }
-                                val dedupedDisplayContent = remember(displayContent, mediaMatchKeys) {
-                                    if (mediaMatchKeys.isEmpty()) displayContent
-                                    else {
-                                        val lines = displayContent.lines().filterNot { line ->
-                                            val t = line.trim()
-                                            t.isNotEmpty() && (t.startsWith("![") || t.startsWith("[Music:") ||
-                                                t.startsWith("[Audio:") || t.startsWith("[Podcast:") || t.startsWith("[Video:")) &&
-                                                mediaMatchKeys.any { key -> t.contains(key) }
+                                val stripDuplicateMediaLines: (String) -> String = remember(mediaMatchKeys) {
+                                    val prefixBullet = Regex("""^(?:[-*+]\s+|\d+[.)]\s+)""")
+                                    val fn: (String) -> String = { raw ->
+                                        if (mediaMatchKeys.isEmpty()) raw
+                                        else {
+                                            raw.lines().filterNot { line ->
+                                                val t = line.trim().replace(prefixBullet, "")
+                                                val isMediaSyntax = t.startsWith("![") || t.startsWith("[Music:") ||
+                                                    t.startsWith("[Audio:") || t.startsWith("[Podcast:") || t.startsWith("[Video:")
+                                                t.isNotEmpty() && isMediaSyntax && (
+                                                    mediaMatchKeys.any { key -> t.contains(key) } ||
+                                                        (t.contains("http://127.0.0.1:") && t.contains("/stream/")) ||
+                                                        (t.contains("http://localhost:") && t.contains("/stream/"))
+                                                    )
+                                            }.joinToString("\n").replace(Regex("""\n{3,}"""), "\n\n").trim()
                                         }
-                                        lines.joinToString("\n").replace(Regex("""\n{3,}"""), "\n\n").trim()
                                     }
+                                    fn
                                 }
-                                val dedupedSavedSegments = remember(savedSegments, mediaMatchKeys) {
+                                val dedupedDisplayContent = remember(displayContent, stripDuplicateMediaLines) {
+                                    stripDuplicateMediaLines(displayContent)
+                                }
+                                val dedupedSavedSegments = remember(savedSegments, stripDuplicateMediaLines) {
                                     if (mediaMatchKeys.isEmpty()) savedSegments
                                     else savedSegments.mapNotNull { seg ->
                                         if (seg is TurnSegment.Prose) {
-                                            val cleaned = seg.text.lines().filterNot { line ->
-                                                val t = line.trim()
-                                                t.isNotEmpty() && (t.startsWith("![") || t.startsWith("[Music:") ||
-                                                    t.startsWith("[Audio:") || t.startsWith("[Podcast:") || t.startsWith("[Video:")) &&
-                                                    mediaMatchKeys.any { key -> t.contains(key) }
-                                            }.joinToString("\n").replace(Regex("""\n{3,}"""), "\n\n").trim()
+                                            val cleaned = stripDuplicateMediaLines(seg.text)
                                             if (cleaned.isBlank()) null else seg.copy(text = cleaned)
                                         } else seg
                                     }
@@ -1637,11 +1666,13 @@ fun ChatScreen(
                                     }
                                 }
                                 mediaItems.forEach { mediaItem ->
-                                    com.example.ui.components.GeminiMediaPlayerCard(
-                                        accountId = activeWebAccountId,
-                                        item = mediaItem,
-                                        modifier = Modifier.padding(vertical = 4.dp)
-                                    )
+                                    androidx.compose.runtime.key(mediaItem.id) {
+                                        com.example.ui.components.GeminiMediaPlayerCard(
+                                            accountId = activeWebAccountId,
+                                            item = mediaItem,
+                                            modifier = Modifier.padding(vertical = 4.dp)
+                                        )
+                                    }
                                 }
                                 CitationsChipRow(citations = citations)
                                 messageTools.forEach { invocation ->
@@ -1869,7 +1900,7 @@ fun ChatScreen(
                                     val normalizedStatusLabel = activeToolStatus?.trim().orEmpty().let { raw ->
                                         when {
                                             raw.equals("Gemini is generating…", ignoreCase = true) -> "Thinking…"
-                                            raw.equals("Waiting for Gemini…", ignoreCase = true) -> "Connecting…"
+                                            raw.equals("Waiting for Gemini…", ignoreCase = true) -> "Waiting for response…"
                                             else -> com.example.engine.ToolActivityFormatter.humanizeStepLabel(raw)
                                         }
                                     }
