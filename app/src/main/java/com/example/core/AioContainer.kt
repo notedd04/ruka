@@ -59,7 +59,10 @@ class AioContainer(context: Context) {
     val database: AioDatabase = AioDatabase.getInstance(appContext)
     val preferencesStore: UserPreferencesStore = UserPreferencesStore(appContext)
     val keyVault: EncryptedKeyVault = EncryptedKeyVault(appContext)
-    val audioMediaHelper: AudioMediaHelper = AudioMediaHelper(appContext)
+    lateinit var localMediaProxy: LocalMediaStreamingProxy
+    val audioMediaHelper: AudioMediaHelper = AudioMediaHelper(appContext) {
+        if (::localMediaProxy.isInitialized) localMediaProxy else null
+    }
     val universalVoiceEngine: UniversalVoiceEngine = UniversalVoiceEngine(appContext)
     val voiceSessionCoordinator: VoiceCallSessionCoordinator = VoiceCallSessionCoordinator(appContext)
     val aiWorkerCoordinator: AiWorkerCoordinator = AiWorkerCoordinator(appContext)
@@ -84,12 +87,14 @@ class AioContainer(context: Context) {
         isSafeMode = { crashLoopGuard.safeModeActive.value },
         isDeveloperMode = { cachedDeveloperMode }
     )
-    val localMediaProxy = LocalMediaStreamingProxy(
-        context = appContext,
-        webClient = webSessionClient,
-        diagnostics = diagnosticsLogger,
-        maxCacheBytes = 64L * 1024L * 1024L
-    )
+    init {
+        localMediaProxy = LocalMediaStreamingProxy(
+            context = appContext,
+            webClient = webSessionClient,
+            diagnostics = diagnosticsLogger,
+            maxCacheBytes = 64L * 1024L * 1024L
+        )
+    }
     val geminiClientFactory = GeminiClientFactory(
         webSessionClient = webSessionClient,
         legacyGeminiAdapter = geminiAdapter,

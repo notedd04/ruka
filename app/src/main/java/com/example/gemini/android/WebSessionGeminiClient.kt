@@ -103,8 +103,11 @@ class WebSessionGeminiClient(
             h == "myaccount.google.com" || h.endsWith(".myaccount.google.com") ||
             h == "consent.google.com" ||
             h == "accounts.youtube.com" ||
+            h == "drive.google.com" || h == "docs.google.com" ||
             h == "google.com" || h == "www.google.com" ||
+            (h.startsWith("lh") && h.endsWith(".google.com")) ||
             h.endsWith("googleusercontent.com") ||
+            h == "usercontent.google.com" || h.endsWith(".usercontent.google.com") ||
             h.endsWith("ggpht.com")
     }
 
@@ -121,10 +124,20 @@ class WebSessionGeminiClient(
                 .addNetworkInterceptor { chain ->
                     val orig = chain.request()
                     val builder = orig.newBuilder()
-                    GeminiProtocolConstants.baseBrowserHeaders().forEach { (k, v) ->
-                        if (orig.header(k) == null) builder.header(k, v)
+                    val host = orig.url.host.lowercase()
+                    if (orig.header("User-Agent") == null) {
+                        builder.header("User-Agent", GeminiProtocolConstants.CHROME_BROWSER_USER_AGENT)
                     }
-                    if (isAllowedAuthOrMediaHost(orig.url.host)) {
+                    if (host == "gemini.google.com" || host.endsWith(".gemini.google.com")) {
+                        GeminiProtocolConstants.baseBrowserHeaders().forEach { (k, v) ->
+                            if (orig.header(k) == null) builder.header(k, v)
+                        }
+                    } else if (isAllowedAuthOrMediaHost(host)) {
+                        if (orig.header("Referer") == null) {
+                            builder.header("Referer", "${GeminiProtocolConstants.HOST_GEMINI}/")
+                        }
+                    }
+                    if (isAllowedAuthOrMediaHost(host)) {
                         val cookieHeader = vault.getDecryptedCookieHeader(accountId)
                         if (!cookieHeader.isNullOrBlank()) {
                             builder.header("Cookie", cookieHeader)
@@ -225,10 +238,16 @@ class WebSessionGeminiClient(
             .addNetworkInterceptor { chain ->
                 val orig = chain.request()
                 val builder = orig.newBuilder()
-                GeminiProtocolConstants.baseBrowserHeaders().forEach { (k, v) ->
-                    if (orig.header(k) == null) builder.header(k, v)
+                val host = orig.url.host.lowercase()
+                if (orig.header("User-Agent") == null) {
+                    builder.header("User-Agent", GeminiProtocolConstants.CHROME_BROWSER_USER_AGENT)
                 }
-                if (isAllowedAuthOrMediaHost(orig.url.host)) {
+                if (host == "gemini.google.com" || host.endsWith(".gemini.google.com")) {
+                    GeminiProtocolConstants.baseBrowserHeaders().forEach { (k, v) ->
+                        if (orig.header(k) == null) builder.header(k, v)
+                    }
+                }
+                if (isAllowedAuthOrMediaHost(host)) {
                     val liveCookies = synchronized(mergedMap) {
                         mergedMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
                     }
@@ -376,21 +395,39 @@ class WebSessionGeminiClient(
                         .readTimeout(120, TimeUnit.SECONDS) // Allow long planning/thinking pauses before timing out
                         .build()
 
-                    send(GeminiEvent.Status(StreamPhase.GENERATING, "Gemini is generating…", System.currentTimeMillis() - turnStartMs))
+                    send(GeminiEvent.Status(StreamPhase.GENERATING, "Waiting for Gemini…", System.currentTimeMillis() - turnStartMs))
 
                     val call = client.newCall(httpReq)
                     val parser = FramedStreamParser()
                     var currentHandle = req.conversation ?: ConversationHandle()
                     val collectedMedia = mutableListOf<GeminiMediaItem>()
+                    val collectedMediaKeys = LinkedHashSet<String>()
                     var firstTokenMs: Long? = null
                     var bytesRead = 0L
                     var lastUiEmitMs = 0L
-                    var pendingTextToEmit = ""
-                    var pendingThoughtToEmit = ""
+                    var lastStatusSent = ""
+                    val pendingTextBuf = StringBuilder(512)
+                    val pendingThoughtBuf = StringBuilder(256)
                     var hasTextUpdatePending = false
                     var lastJournalFlushMs = 0L
                     var retryDirective: GeminiErrorCode? = null
                     var terminalError: GeminiEvent.Error? = null
+
+                    suspend fun emitLiveStatus(label: String, phase: StreamPhase = StreamPhase.GENERATING) {
+                        val clean = label.trim()
+                        if (clean.isNotEmpty() && clean != lastStatusSent) {
+                            lastStatusSent = clean
+                            send(GeminiEvent.Status(phase, clean, System.currentTimeMillis() - turnStartMs))
+                        }
+                    }
+
+                    suspend fun recordMediaItem(item: GeminiMediaItem) {
+                        val key = "${item.id}::${item.url}"
+                        if (collectedMediaKeys.add(key)) {
+                            collectedMedia += item
+                            send(GeminiEvent.Media(item))
+                        }
+                    }
 
                     withContext(Dispatchers.IO) {
                         call.execute().use { resp ->
@@ -417,8 +454,8 @@ class WebSessionGeminiClient(
                                 return@use
                             }
 
-                            BufferedReader(InputStreamReader(source, Charsets.UTF_8)).use { reader ->
-                                val charBuf = CharArray(4096)
+                            BufferedReader(InputStreamReader(source, Charsets.UTF_8), 16_384).use { reader ->
+                                val charBuf = CharArray(8192)
                                 while (true) {
                                     val count = reader.read(charBuf)
                                     if (count < 0) break
@@ -435,19 +472,21 @@ class WebSessionGeminiClient(
                                                 currentHandle = item.handle
                                                 send(GeminiEvent.ConversationUpdated(currentHandle))
                                             }
+                                            is ParsedStreamItem.StatusUpdate -> {
+                                                emitLiveStatus(item.label)
+                                            }
                                             is ParsedStreamItem.TextUpdate -> {
                                                 if (firstTokenMs == null) {
                                                     firstTokenMs = System.currentTimeMillis() - turnStartMs
                                                 }
-                                                pendingTextToEmit += item.delta
+                                                if (item.delta.isNotEmpty()) pendingTextBuf.append(item.delta)
                                                 hasTextUpdatePending = true
                                             }
                                             is ParsedStreamItem.ThoughtUpdate -> {
-                                                pendingThoughtToEmit += item.delta
+                                                if (item.delta.isNotEmpty()) pendingThoughtBuf.append(item.delta)
                                             }
                                             is ParsedStreamItem.MediaFound -> {
-                                                collectedMedia += item.item
-                                                send(GeminiEvent.Media(item.item))
+                                                recordMediaItem(item.item)
                                             }
                                             is ParsedStreamItem.ProtocolError -> {
                                                 diagnostics.recordFailure(item.code)
@@ -473,37 +512,37 @@ class WebSessionGeminiClient(
                                     latestPartialText = parser.currentText()
                                     latestPartialThought = parser.currentThought()
                                     latestHandle = currentHandle
-                                    if ((hasTextUpdatePending || pendingTextToEmit.isNotEmpty() || pendingThoughtToEmit.isNotEmpty()) &&
-                                        now - lastUiEmitMs >= 30L
+                                    val emitIntervalMs = if (latestPartialText.length > 8_000) 65L else 38L
+                                    if ((hasTextUpdatePending || pendingTextBuf.isNotEmpty() || pendingThoughtBuf.isNotEmpty()) &&
+                                        (lastUiEmitMs == 0L || now - lastUiEmitMs >= emitIntervalMs)
                                     ) {
-                                        if (pendingThoughtToEmit.isNotEmpty()) {
-                                            send(GeminiEvent.Thought(pendingThoughtToEmit, latestPartialThought))
-                                            pendingThoughtToEmit = ""
+                                        if (pendingThoughtBuf.isNotEmpty()) {
+                                            send(GeminiEvent.Thought(pendingThoughtBuf.toString(), latestPartialThought))
+                                            pendingThoughtBuf.setLength(0)
                                         }
-                                        if (hasTextUpdatePending || pendingTextToEmit.isNotEmpty()) {
-                                            send(GeminiEvent.TextDelta(pendingTextToEmit, latestPartialText))
-                                            pendingTextToEmit = ""
+                                        if (hasTextUpdatePending || pendingTextBuf.isNotEmpty()) {
+                                            send(GeminiEvent.TextDelta(pendingTextBuf.toString(), latestPartialText))
+                                            pendingTextBuf.setLength(0)
                                             hasTextUpdatePending = false
                                         }
                                         lastUiEmitMs = now
                                     }
 
-                                    if (now - lastJournalFlushMs >= 450L) {
+                                    if (now - lastJournalFlushMs >= 1_200L) {
                                         lastJournalFlushMs = now
-                                        journalStore.upsert(
-                                            RequestJournalEntry(
-                                                requestId = req.requestId,
-                                                accountId = acctId,
-                                                conversationId = latestHandle.conversationId.ifBlank { req.conversation?.conversationId.orEmpty() },
-                                                localConversationId = req.localConversationId,
-                                                prompt = req.prompt,
-                                                state = "RUNNING",
-                                                partialText = latestPartialText,
-                                                partialThought = latestPartialThought,
-                                                modelId = req.modelId,
-                                                updatedAtMillis = now
-                                            )
+                                        val jEntry = RequestJournalEntry(
+                                            requestId = req.requestId,
+                                            accountId = acctId,
+                                            conversationId = latestHandle.conversationId.ifBlank { req.conversation?.conversationId.orEmpty() },
+                                            localConversationId = req.localConversationId,
+                                            prompt = req.prompt,
+                                            state = "RUNNING",
+                                            partialText = latestPartialText,
+                                            partialThought = latestPartialThought,
+                                            modelId = req.modelId,
+                                            updatedAtMillis = now
                                         )
+                                        bgScope.launch { runCatching { journalStore.upsert(jEntry) } }
                                     }
                                 }
                             }
@@ -515,14 +554,18 @@ class WebSessionGeminiClient(
                                         currentHandle = item.handle
                                         send(GeminiEvent.ConversationUpdated(currentHandle))
                                     }
+                                    is ParsedStreamItem.StatusUpdate -> {
+                                        emitLiveStatus(item.label)
+                                    }
                                     is ParsedStreamItem.TextUpdate -> {
-                                        pendingTextToEmit += item.delta
+                                        if (item.delta.isNotEmpty()) pendingTextBuf.append(item.delta)
                                         hasTextUpdatePending = true
                                     }
-                                    is ParsedStreamItem.ThoughtUpdate -> pendingThoughtToEmit += item.delta
+                                    is ParsedStreamItem.ThoughtUpdate -> {
+                                        if (item.delta.isNotEmpty()) pendingThoughtBuf.append(item.delta)
+                                    }
                                     is ParsedStreamItem.MediaFound -> {
-                                        collectedMedia += item.item
-                                        send(GeminiEvent.Media(item.item))
+                                        recordMediaItem(item.item)
                                     }
                                     is ParsedStreamItem.ProtocolError -> {
                                         if (terminalError == null && retryDirective == null && parser.currentText().isBlank()) {
@@ -540,11 +583,13 @@ class WebSessionGeminiClient(
                     }
 
                     // Flush remaining buffered deltas
-                    if (pendingThoughtToEmit.isNotEmpty()) {
-                        send(GeminiEvent.Thought(pendingThoughtToEmit, parser.currentThought()))
+                    if (pendingThoughtBuf.isNotEmpty()) {
+                        send(GeminiEvent.Thought(pendingThoughtBuf.toString(), parser.currentThought()))
+                        pendingThoughtBuf.setLength(0)
                     }
-                    if (hasTextUpdatePending || pendingTextToEmit.isNotEmpty()) {
-                        send(GeminiEvent.TextDelta(pendingTextToEmit, GeminiTextSanitizer.sanitizeFinalText(parser.currentText())))
+                    if (hasTextUpdatePending || pendingTextBuf.isNotEmpty()) {
+                        send(GeminiEvent.TextDelta(pendingTextBuf.toString(), GeminiTextSanitizer.sanitizeFinalText(parser.currentText())))
+                        pendingTextBuf.setLength(0)
                     }
 
                     if (retryDirective == GeminiErrorCode.TOKEN_STALE && !tokenRetried) {
@@ -561,9 +606,44 @@ class WebSessionGeminiClient(
                         }
                         continue
                     }
+
+                    var finalText = GeminiTextSanitizer.sanitizeFinalText(parser.currentText())
                     val err = terminalError
-                    if (err != null) {
-                        if (err.code == GeminiErrorCode.BUSY && busyAttempt < 3) {
+                    val shouldReconcileFromHistory = currentHandle.conversationId.isNotBlank() && (
+                        parser.sawNonFatalTrailerWarning() ||
+                            (err != null && (err.code == GeminiErrorCode.PROTOCOL_CHANGED || err.code == GeminiErrorCode.EMPTY_RESPONSE)) ||
+                            (collectedMedia.isEmpty() && textPromisesGeneratedMedia(finalText))
+                        )
+                    if (shouldReconcileFromHistory) {
+                        emitLiveStatus("Fetching final media from Gemini…", StreamPhase.FINISHING)
+                        val reconciled = reconcileTurnFromRemoteHistory(
+                            conversationId = currentHandle.conversationId,
+                            accountId = acctId,
+                            currentText = finalText,
+                            needsMedia = collectedMedia.isEmpty()
+                        )
+                        if (reconciled != null) {
+                            val (remoteText, remoteMedia) = reconciled
+                            if (remoteText.length > finalText.length || (finalText.isBlank() && remoteText.isNotBlank())) {
+                                finalText = remoteText
+                                send(GeminiEvent.TextDelta("", finalText))
+                            }
+                            remoteMedia.forEach { item -> recordMediaItem(item) }
+                            if (err != null && err.code == GeminiErrorCode.PROTOCOL_CHANGED && (finalText.isNotBlank() || collectedMedia.isNotEmpty())) {
+                                // Successfully recovered the real completed turn from Gemini history!
+                                terminalError = null
+                            }
+                        }
+                    }
+                    if (parser.sawNonFatalTrailerWarning() && terminalError?.code == GeminiErrorCode.PROTOCOL_CHANGED &&
+                        (finalText.isNotBlank() || collectedMedia.isNotEmpty())
+                    ) {
+                        terminalError = null
+                    }
+
+                    val effectiveErr = terminalError
+                    if (effectiveErr != null) {
+                        if (effectiveErr.code == GeminiErrorCode.BUSY && busyAttempt < 3) {
                             busyAttempt++
                             val waitSec = min(16, (1 shl busyAttempt) + Random.nextInt(1, 3))
                             for (sec in waitSec downTo 1) {
@@ -572,7 +652,7 @@ class WebSessionGeminiClient(
                             }
                             continue
                         }
-                        if (err.code == GeminiErrorCode.AUTH_EXPIRED) {
+                        if (effectiveErr.code == GeminiErrorCode.AUTH_EXPIRED) {
                             if (!authRetried) {
                                 authRetried = true
                                 send(GeminiEvent.Status(StreamPhase.CONNECTING, "Refreshing Gemini session…"))
@@ -586,11 +666,10 @@ class WebSessionGeminiClient(
                         }
                         // Rate limits are tracked strictly per (providerId, modelId, accountKeyHash)
                         // in Room so always-available models (Helium/Hydrogen/Flash) stay unlocked.
-                        send(err)
+                        send(effectiveErr)
                         return@withLock
                     }
 
-                    val finalText = GeminiTextSanitizer.sanitizeFinalText(parser.currentText())
                     val totalDurMs = (System.currentTimeMillis() - turnStartMs).coerceAtLeast(1L)
                     val approxTokens = (finalText.length / 4f).coerceAtLeast(1f)
                     val tokPerSec = approxTokens / (totalDurMs / 1000f)
@@ -736,6 +815,58 @@ class WebSessionGeminiClient(
         val hasClosedPlan = text.contains("</aio_plan>", ignoreCase = true)
         if (hasOpenPlan && !hasClosedPlan) return false
         return true
+    }
+
+    private fun textPromisesGeneratedMedia(text: String): Boolean {
+        if (text.isBlank()) return false
+        val lower = text.lowercase()
+        return lower.contains("ready to play") ||
+            lower.contains("here is your track") ||
+            lower.contains("here's your track") ||
+            lower.contains("here is your song") ||
+            lower.contains("here's your song") ||
+            lower.contains("here is your music") ||
+            lower.contains("here's your music") ||
+            lower.contains("here is your image") ||
+            lower.contains("here's your image") ||
+            lower.contains("here is your audio") ||
+            lower.contains("here's your audio") ||
+            lower.contains("here is your podcast") ||
+            lower.contains("here's your podcast") ||
+            lower.contains("here is your video") ||
+            lower.contains("here's your video") ||
+            (lower.contains("generated") && (
+                lower.contains("track") || lower.contains("song") || lower.contains("music") ||
+                    lower.contains("audio") || lower.contains("podcast") || lower.contains("voiceover") ||
+                    lower.contains("image") || lower.contains("video")
+                ))
+    }
+
+    private suspend fun reconcileTurnFromRemoteHistory(
+        conversationId: String,
+        accountId: String,
+        currentText: String,
+        needsMedia: Boolean
+    ): Pair<String, List<GeminiMediaItem>>? {
+        val attempts = if (needsMedia) 2 else 1
+        var bestText = currentText
+        var bestMedia: List<GeminiMediaItem> = emptyList()
+        repeat(attempts) { attempt ->
+            if (attempt > 0) delay(1_200L)
+            val turns = runCatching {
+                fetchRemoteChatHistory(conversationId = conversationId, accountId = accountId, limit = 6)
+            }.getOrDefault(emptyList())
+            val latestAssistant = turns.lastOrNull { !it.isUser } ?: return@repeat
+            val cleanRemote = GeminiTextSanitizer.sanitizeFinalText(latestAssistant.text)
+            if (cleanRemote.length > bestText.length || (bestText.isBlank() && cleanRemote.isNotBlank())) {
+                bestText = cleanRemote
+            }
+            if (latestAssistant.mediaItems.isNotEmpty()) {
+                bestMedia = latestAssistant.mediaItems
+                return bestText to bestMedia
+            }
+        }
+        return if (bestText != currentText || bestMedia.isNotEmpty()) bestText to bestMedia else null
     }
 
     override suspend fun usage(): UsageSnapshot? = withContext(Dispatchers.IO) {

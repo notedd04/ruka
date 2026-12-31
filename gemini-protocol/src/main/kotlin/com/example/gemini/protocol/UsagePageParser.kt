@@ -234,9 +234,16 @@ object UsagePageParser {
     private fun extractHistoryMedia(cand: JsonArray, rawText: String): List<GeminiMediaItem> {
         val out = mutableListOf<GeminiMediaItem>()
         val seen = LinkedHashSet<String>()
-        val mdLinkRegex = Regex("""(!?)\[([^\]]*)]\(\s*(https?://[^\s)]+)\s*\)""", RegexOption.IGNORE_CASE)
+        val defaultMimeHint = when {
+            rawText.contains("music_generation_content", ignoreCase = true) -> "audio/x-music"
+            rawText.contains("audio_generation_content", ignoreCase = true) -> "audio/*"
+            rawText.contains("video_generation_content", ignoreCase = true) -> "video/*"
+            else -> ""
+        }
+        val mdLinkRegex = Regex("""(!?)\[([^\]]*)]\(\s*((?:https?:|//|/(?:gg|gg-dl|rd-gg|rd-gg-dl|aida)/)[^\s)]+)\s*\)""", RegexOption.IGNORE_CASE)
         mdLinkRegex.findAll(rawText).forEach { m ->
-            addHistoryMediaCandidate(m.groupValues[3], out, seen, m.groupValues[2].trim())
+            val hint = if (m.groupValues[1] == "!") "image/*" else defaultMimeHint
+            addHistoryMediaCandidate(m.groupValues[3], out, seen, m.groupValues[2].trim(), hint)
         }
         fun walk(el: JsonElement, titleHint: String = "", mimeHint: String = "") {
             when (el) {
@@ -262,9 +269,9 @@ object UsagePageParser {
                 else -> Unit
             }
         }
-        cand.getOrNull(12)?.let { walk(it) }
+        cand.getOrNull(12)?.let { walk(it, mimeHint = defaultMimeHint) }
         for (i in 13 until cand.size) {
-            if (i != 37) cand.getOrNull(i)?.let { walk(it) }
+            if (i != 37) cand.getOrNull(i)?.let { walk(it, mimeHint = defaultMimeHint) }
         }
         return out
     }
@@ -276,36 +283,61 @@ object UsagePageParser {
         titleHint: String = "",
         mimeHint: String = ""
     ) {
-        val raw = rawUrl.trim()
+        val raw = GeminiTextSanitizer.normalizeCandidateMediaUrl(rawUrl)
         if (!raw.startsWith("http://") && !raw.startsWith("https://")) return
         val lower = raw.lowercase()
         if (GeminiTextSanitizer.isIgnoredMediaUrl(lower)) return
         val path = lower.substringBefore('?').substringBefore('#')
+        val mimeLower = mimeHint.lowercase()
+        val titleLower = titleHint.lowercase()
         val kind = when {
+            mimeLower.startsWith("audio/") -> when {
+                lower.contains("podcast") || titleLower.contains("podcast") -> GeminiMediaKind.PODCAST
+                lower.contains("voiceover") || titleLower.contains("voiceover") -> GeminiMediaKind.VOICEOVER
+                mimeLower == "audio/x-music" || lower.contains("lyria") || lower.contains("music") ||
+                    titleLower.contains("track") || titleLower.contains("song") ||
+                    titleLower.contains("music") || titleLower.contains("beat") -> GeminiMediaKind.MUSIC
+                else -> GeminiMediaKind.AUDIO
+            }
+            mimeLower.startsWith("video/") -> GeminiMediaKind.VIDEO
+            lower.contains("lyria") && (lower.contains("googleusercontent.com") || lower.contains("usercontent.google.com")) -> GeminiMediaKind.MUSIC
+            path.endsWith(".mp3") || path.endsWith(".m4a") || path.endsWith(".wav") || path.endsWith(".ogg") ||
+                path.endsWith(".aac") || path.endsWith(".opus") || path.endsWith(".flac") -> when {
+                lower.contains("podcast") || titleLower.contains("podcast") -> GeminiMediaKind.PODCAST
+                lower.contains("voiceover") || titleLower.contains("voiceover") -> GeminiMediaKind.VOICEOVER
+                lower.contains("music") || titleLower.contains("track") || titleLower.contains("song") -> GeminiMediaKind.MUSIC
+                else -> GeminiMediaKind.AUDIO
+            }
+            path.endsWith(".mp4") || path.endsWith(".webm") -> GeminiMediaKind.VIDEO
             lower.contains("googleusercontent.com/gg-dl") || lower.contains("googleusercontent.com/gg/") ||
                 lower.contains("googleusercontent.com/rd-gg") || lower.contains("googleusercontent.com/aida") ||
+                lower.contains("contrib.googleusercontent.com/") ||
+                lower.contains("contribution.usercontent.google.com/") ||
+                lower.contains("storage.googleapis.com/") ||
                 path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".webp") ||
-                mimeHint.startsWith("image/", true) -> GeminiMediaKind.IMAGE
-            path.endsWith(".mp3") || path.endsWith(".m4a") || path.endsWith(".wav") || path.endsWith(".ogg") ||
-                mimeHint.startsWith("audio/", true) -> GeminiMediaKind.AUDIO
-            path.endsWith(".mp4") || path.endsWith(".webm") || mimeHint.startsWith("video/", true) -> GeminiMediaKind.VIDEO
+                mimeLower.startsWith("image/") -> GeminiMediaKind.IMAGE
             else -> return
         }
         if (!seen.add(raw)) return
-        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-        val id = digest.take(8).joinToString("") { "%02x".format(it) }
-        val mime = when (kind) {
-            GeminiMediaKind.IMAGE -> "image/png"
-            GeminiMediaKind.VIDEO -> "video/mp4"
-            else -> "audio/mpeg"
+        val mime = when {
+            mimeLower == "audio/x-music" -> "audio/mpeg"
+            mimeLower.startsWith("image/") || mimeLower.startsWith("audio/") || mimeLower.startsWith("video/") -> mimeLower
+            kind == GeminiMediaKind.IMAGE -> "image/png"
+            kind == GeminiMediaKind.VIDEO -> "video/mp4"
+            else -> if (path.endsWith(".wav")) "audio/wav" else if (path.endsWith(".m4a")) "audio/mp4" else "audio/mpeg"
         }
         out += GeminiMediaItem(
-            id = id,
+            id = shortHash(raw),
             kind = kind,
             url = raw,
             mimeType = mime,
             title = titleHint.ifBlank { kind.name.lowercase().replaceFirstChar { it.uppercase() } }
         )
+    }
+
+    private fun shortHash(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
     /**

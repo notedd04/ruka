@@ -10,10 +10,17 @@ import java.util.UUID
  */
 object AtomicDiskWriter {
 
-    fun writeTextAtomically(target: File, content: String): Result<File> =
-        writeBytesAtomically(target, content.toByteArray(Charsets.UTF_8))
+    fun writeTextAtomically(
+        target: File,
+        content: String,
+        syncToDisk: Boolean = true
+    ): Result<File> = writeBytesAtomically(target, content.toByteArray(Charsets.UTF_8), syncToDisk)
 
-    fun writeBytesAtomically(target: File, bytes: ByteArray): Result<File> = runCatching {
+    fun writeBytesAtomically(
+        target: File,
+        bytes: ByteArray,
+        syncToDisk: Boolean = true
+    ): Result<File> = runCatching {
         target.parentFile?.mkdirs()
         val parent = target.parentFile ?: error("Missing parent directory for ${target.path}")
         val tmp = File(parent, ".${target.name}.${UUID.randomUUID().toString().take(8)}.tmp")
@@ -21,14 +28,14 @@ object AtomicDiskWriter {
             FileOutputStream(tmp).use { fos ->
                 fos.write(bytes)
                 fos.flush()
-                runCatching { fos.fd.sync() }
+                if (syncToDisk) runCatching { fos.fd.sync() }
             }
             if (!tmp.renameTo(target)) {
-                // Cross-filesystem or locked-target fallback: still flush & fsync target before deleting tmp
+                // Cross-filesystem or locked-target fallback: still flush target before deleting tmp
                 FileOutputStream(target).use { fos ->
                     fos.write(bytes)
                     fos.flush()
-                    runCatching { fos.fd.sync() }
+                    if (syncToDisk) runCatching { fos.fd.sync() }
                 }
                 tmp.delete()
             }

@@ -112,7 +112,10 @@ object TurnTimelineCodec {
     private val MARKER_REGEX = Regex("""\[\[TURN_SEGMENTS_JSON:(\[[\s\S]*?\])\]\]""")
     private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    fun encodeTraceMarker(segments: List<TurnSegment>): String {
+    fun encodeTraceMarker(
+        segments: List<TurnSegment>,
+        omitTrailingProse: Boolean = false
+    ): String {
         val nonEmpty = segments.filter { seg ->
             when (seg) {
                 is TurnSegment.Prose -> seg.text.isNotBlank()
@@ -120,8 +123,14 @@ object TurnTimelineCodec {
             }
         }
         if (nonEmpty.isEmpty()) return ""
+        val trimmedList = if (omitTrailingProse && nonEmpty.lastOrNull() is TurnSegment.Prose) {
+            nonEmpty.dropLast(1)
+        } else {
+            nonEmpty
+        }
+        if (trimmedList.isEmpty()) return ""
         val elements = buildList {
-            for (seg in nonEmpty.takeLast(24)) {
+            for (seg in trimmedList.takeLast(24)) {
                 when (seg) {
                     is TurnSegment.Prose -> {
                         val trimmed = seg.text.trim()
@@ -263,20 +272,17 @@ class TurnTimelineBuilder {
         val clean = text.trim()
         if (clean.isEmpty()) return@synchronized segments.toList()
         val verb = TurnActivityVerbResolver.verbForThinkingText(clean)
-        val previewLine = clean.lineSequence()
-            .map { it.trim().removePrefix("**").removeSuffix("**").trim() }
-            .firstOrNull { it.isNotBlank() }
-            .orEmpty()
-            .take(64)
+        val parsedSteps = parseThinkingSteps(clean, verb)
+        val activeLabel = parsedSteps.lastOrNull()?.label?.takeIf { it.isNotBlank() } ?: verb.active
         val existingIdx = currentThinkingId?.let { tid -> segments.indexOfFirst { it.id == tid } } ?: -1
         if (existingIdx >= 0) {
             val prev = segments[existingIdx] as? TurnSegment.Activity
             if (prev != null && prev.isActive) {
                 segments[existingIdx] = prev.copy(
                     verb = verb,
-                    label = verb.active,
+                    label = activeLabel,
                     summary = clean.take(340),
-                    steps = listOf(TurnActivityStep(label = previewLine.ifBlank { verb.active }, detail = clean.take(260), status = "active"))
+                    steps = parsedSteps
                 )
                 return@synchronized segments.toList()
             }
@@ -288,12 +294,73 @@ class TurnTimelineBuilder {
         segments += TurnSegment.Activity(
             id = id,
             verb = verb,
-            label = verb.active,
+            label = activeLabel,
             summary = clean.take(340),
             isActive = true,
-            steps = listOf(TurnActivityStep(label = previewLine.ifBlank { verb.active }, detail = clean.take(260), status = "active"))
+            steps = parsedSteps
         )
         segments.toList()
+    }
+
+    private fun parseThinkingSteps(clean: String, verb: TurnActivityVerb): List<TurnActivityStep> {
+        val matches = mutableListOf<Triple<Int, Int, String>>()
+        THINKING_BOLD_HEADING_REGEX.findAll(clean).forEach { m ->
+            val h = m.groupValues[1].trim()
+            if (h.length >= 3) matches += Triple(m.range.first, m.range.last + 1, h.take(72))
+        }
+        THINKING_MD_HEADING_REGEX.findAll(clean).forEach { m ->
+            val h = m.groupValues[1].trim()
+            if (h.length >= 3 && matches.none { kotlin.math.abs(it.first - m.range.first) < 4 }) {
+                matches += Triple(m.range.first, m.range.last + 1, h.take(72))
+            }
+        }
+        matches.sortBy { it.first }
+        if (matches.isEmpty()) {
+            val preview = clean.lineSequence()
+                .map { it.trim().removePrefix("**").removeSuffix("**").trim() }
+                .firstOrNull { it.isNotBlank() }
+                .orEmpty()
+                .take(64)
+            return listOf(
+                TurnActivityStep(
+                    label = preview.ifBlank { verb.active },
+                    detail = clean.take(260),
+                    status = "active"
+                )
+            )
+        }
+        val steps = ArrayList<TurnActivityStep>(matches.size)
+        val seenLabels = HashSet<String>()
+        for (i in matches.indices) {
+            val (_, bodyStart, label) = matches[i]
+            val bodyEnd = if (i + 1 < matches.size) matches[i + 1].first else clean.length
+            val detail = if (bodyEnd > bodyStart) {
+                clean.substring(bodyStart, bodyEnd).trim().take(220)
+            } else ""
+            val key = label.lowercase()
+            if (!seenLabels.add(key)) {
+                val existingIdx = steps.indexOfFirst { it.label.equals(label, ignoreCase = true) }
+                if (existingIdx >= 0 && detail.isNotBlank()) {
+                    steps[existingIdx] = steps[existingIdx].copy(detail = detail)
+                }
+                continue
+            }
+            steps += TurnActivityStep(
+                label = label,
+                detail = detail,
+                status = "done"
+            )
+        }
+        if (steps.isNotEmpty()) {
+            val lastIdx = steps.lastIndex
+            steps[lastIdx] = steps[lastIdx].copy(status = "active")
+        }
+        return steps.takeLast(12)
+    }
+
+    companion object {
+        private val THINKING_BOLD_HEADING_REGEX = Regex("""\*\*([^*\n]{3,72})\*\*""")
+        private val THINKING_MD_HEADING_REGEX = Regex("""(?m)^\s{0,3}#{1,4}\s+([^\n]{3,72})$""")
     }
 
     fun updateStreamingProse(sanitizedText: String): List<TurnSegment> = synchronized(lock) {
@@ -306,8 +373,9 @@ class TurnTimelineBuilder {
                 val prev = segments[tIdx] as? TurnSegment.Activity
                 if (prev != null && prev.isActive) {
                     val elapsed = ((System.currentTimeMillis() - thinkingStartMs) / 1000L).toInt().takeIf { it > 0 }
+                    val pastLabel = if (elapsed != null && elapsed > 0) "Thought for ${elapsed}s" else prev.verb.past
                     segments[tIdx] = prev.copy(
-                        label = prev.verb.past,
+                        label = pastLabel,
                         isActive = false,
                         elapsedSec = elapsed,
                         steps = prev.steps.map { if (it.status == "active") it.copy(status = "done") else it }

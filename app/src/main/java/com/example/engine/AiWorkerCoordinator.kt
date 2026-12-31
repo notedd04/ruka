@@ -139,6 +139,15 @@ class AiWorkerCoordinator(private val context: Context) {
         AiWorkerProcessService.clearJournalDisk(context)
     }
 
+    fun isHeartbeatStale(
+        snapshot: AiWorkerJournalSnapshot,
+        nowMillis: Long = System.currentTimeMillis(),
+        staleThresholdMs: Long = 25_000L
+    ): Boolean {
+        if (!snapshot.isOngoing()) return false
+        return (nowMillis - snapshot.updatedAtMillis) > staleThresholdMs
+    }
+
     /**
      * Inspects if an ongoing or freshly finished turn was left in the background worker process.
      * Returns the snapshot if it matches the active conversation (or global when conversationId is blank)
@@ -160,7 +169,7 @@ class AiWorkerCoordinator(private val context: Context) {
     /**
      * Emits journal updates as the worker in `:workstation_engine` writes to disk.
      */
-    fun observeTask(taskId: String, pollIntervalMs: Long = 140L): Flow<AiWorkerJournalSnapshot?> = flow {
+    fun observeTask(taskId: String, pollIntervalMs: Long = 75L): Flow<AiWorkerJournalSnapshot?> = flow {
         var lastUpdated = -1L
         var lastStatus: AiWorkerTaskStatus? = null
         while (true) {

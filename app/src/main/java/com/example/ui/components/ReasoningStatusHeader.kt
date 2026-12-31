@@ -597,13 +597,21 @@ fun ReasoningStatusHeader(
         streamingContent
     ) {
         if (isStreaming) {
-            val cleanTool = activeToolStatus?.let { ToolActivityFormatter.humanizeStepLabel(it) }?.takeIf { it.isNotBlank() }
+            val cleanTool = activeToolStatus
+                ?.let { raw ->
+                    when {
+                        raw.equals("Gemini is generating…", ignoreCase = true) -> ""
+                        raw.equals("Waiting for Gemini…", ignoreCase = true) -> "Connecting"
+                        else -> ToolActivityFormatter.humanizeStepLabel(raw)
+                    }
+                }
+                ?.takeIf { it.isNotBlank() }
             val base = when {
                 !cleanTool.isNullOrBlank() -> cleanTool
                 !todoHint.isNullOrBlank() -> todoHint
                 reasoningTrace.isBlank() && streamingContent.isBlank() && !waitingModelLabel.isNullOrBlank() ->
                     "Thinking"
-                else -> ToolActivityFormatter.humanizeStepLabel(summary.statusLabel).ifBlank { "Working on it" }
+                else -> ToolActivityFormatter.humanizeStepLabel(summary.statusLabel).ifBlank { "Thinking" }
             }
             if (liveElapsedSec > 0) "$base · ${liveElapsedSec}s" else base
         } else {

@@ -40,6 +40,12 @@ object GeminiTextSanitizer {
     // Simple trailing [cite: ... marker check while streaming
     private val PARTIAL_CITE_TAIL_REGEX = Regex("""\s*\[cite:\s*[\d,\s\-–]*$""", RegexOption.IGNORE_CASE)
 
+    // Precompiled cleanup regexes (avoid recompiling per streaming frame)
+    private val EMPTY_PARENS_REGEX = Regex("""\(\s*\)""")
+    private val MULTI_SPACE_REGEX = Regex("""(?<=\S)[ \t]{2,}""")
+    private val TRAILING_SPACES_REGEX = Regex("""[ \t]+\n""")
+    private val MULTI_NEWLINE_REGEX = Regex("""\n{3,}""")
+
     private val INTERNAL_STREAM_HOST_PREFIXES = listOf(
         "googleusercontent.com",
         "lh3.googleusercontent.com",
@@ -114,12 +120,81 @@ object GeminiTextSanitizer {
             (lower.contains("googleusercontent.com/a/"))
     }
 
+    /**
+     * Normalizes escaped, protocol-relative, site-relative, or Google-redirect-wrapped
+     * media links into clean playable URLs before parsing or downloading.
+     */
+    fun normalizeCandidateMediaUrl(rawInput: String, depth: Int = 0): String {
+        if (depth > 2) return rawInput.trim()
+        var s = rawInput.trim()
+            .trimStart('<', '"', '\'')
+            .trimEnd('>', '"', '\'', '.', ',', ';')
+            .trim()
+        while (s.endsWith(')') && s.count { it == ')' } > s.count { it == '(' }) {
+            s = s.dropLast(1).trimEnd('>', '"', '\'', '.', ',', ';').trim()
+        }
+        if (s.isEmpty()) return ""
+        if (s.startsWith("data:", ignoreCase = true) ||
+            s.startsWith("aio-audio://", ignoreCase = true) ||
+            s.startsWith("aio-media://", ignoreCase = true) ||
+            s.startsWith("aio-media-ref://", ignoreCase = true)
+        ) {
+            return s
+        }
+        if (s.contains("\\u003d", ignoreCase = true) ||
+            s.contains("\\u0026", ignoreCase = true) ||
+            s.contains("&amp;", ignoreCase = true) ||
+            s.contains("\\/")
+        ) {
+            s = s.replace("\\u003d", "=", ignoreCase = true)
+                .replace("\\u0026", "&", ignoreCase = true)
+                .replace("&amp;", "&", ignoreCase = true)
+                .replace("\\/", "/")
+        }
+        val low = s.lowercase()
+        s = when {
+            low.startsWith("https://") || low.startsWith("http://") -> s
+            low.startsWith("//") && s.length > 4 && s.indexOf('.', 2) > 2 -> "https:$s"
+            low.startsWith("/gg-dl/") || low.startsWith("/gg/") ||
+                low.startsWith("/rd-gg-dl/") || low.startsWith("/rd-gg/") ||
+                low.startsWith("/aida/") -> "https://lh3.googleusercontent.com$s"
+            low.startsWith("lh") && low.contains(".googleusercontent.com/") -> "https://$s"
+            low.startsWith("googleusercontent.com/") ||
+                low.startsWith("storage.googleapis.com/") ||
+                low.startsWith("contribution.usercontent.google.com/") ||
+                low.startsWith("contrib.googleusercontent.com/") -> "https://$s"
+            else -> s
+        }
+        val normLower = s.lowercase()
+        if ((normLower.startsWith("http://") || normLower.startsWith("https://")) &&
+            normLower.contains("google.") && normLower.contains("/url?")
+        ) {
+            val query = s.substringAfter('?', "")
+            val unwrapped = unwrapGoogleRedirect(query, "")
+            if (unwrapped.isNotBlank() && unwrapped != s) {
+                return normalizeCandidateMediaUrl(unwrapped, depth + 1)
+            }
+        }
+        return s
+    }
+
     /** Cleans text for display while holding back incomplete trailing Google placeholder tokens during streaming. */
     fun sanitizeStreamingText(raw: String): String {
         if (raw.isEmpty()) return ""
-        var cleaned = cleanCore(raw)
-        cleaned = PARTIAL_CITE_TAIL_REGEX.replace(cleaned, "")
-        cleaned = stripPartialTrailingPlaceholder(cleaned)
+        val hasHttp = raw.contains("http", ignoreCase = true)
+        val hasCite = raw.contains("cite:", ignoreCase = true)
+        val hasEmptyLink = raw.contains("]()") || raw.contains("()")
+        val hasDoubleSpace = raw.contains("  ") || raw.contains("\t")
+        if (!hasHttp && !hasCite && !hasEmptyLink && !hasDoubleSpace) {
+            return raw
+        }
+        var cleaned = cleanCore(raw, hasHttp, hasCite, hasEmptyLink, hasDoubleSpace)
+        if (hasCite) {
+            cleaned = PARTIAL_CITE_TAIL_REGEX.replace(cleaned, "")
+        }
+        if (hasHttp) {
+            cleaned = stripPartialTrailingPlaceholder(cleaned)
+        }
         return cleaned
     }
 
@@ -175,13 +250,24 @@ object GeminiTextSanitizer {
     fun sanitizeFinalText(raw: String): String {
         if (raw.isEmpty()) return ""
         return cleanCore(raw)
-            .replace(Regex("""[ \t]+\n"""), "\n")
-            .replace(Regex("""\n{3,}"""), "\n\n")
+            .replace(TRAILING_SPACES_REGEX, "\n")
+            .replace(MULTI_NEWLINE_REGEX, "\n\n")
             .trim()
     }
 
-    private fun cleanCore(raw: String): String {
+    private fun cleanCore(
+        raw: String,
+        hasHttp: Boolean = raw.contains("http", ignoreCase = true),
+        hasCite: Boolean = raw.contains("cite:", ignoreCase = true),
+        hasEmptyLink: Boolean = raw.contains("]()") || raw.contains("()"),
+        hasDoubleSpace: Boolean = raw.contains("  ") || raw.contains("\t")
+    ): String {
         if (raw.isEmpty()) return ""
+        if (!hasHttp && !hasCite && !hasEmptyLink && !hasDoubleSpace) return raw
+        val hasFence = raw.contains("```")
+        if (!hasFence) {
+            return cleanSegment(raw, hasHttp, hasCite, hasEmptyLink, hasDoubleSpace)
+        }
         val parts = raw.split("```")
         val sb = StringBuilder(raw.length)
         parts.forEachIndexed { idx, segment ->
@@ -190,25 +276,52 @@ object GeminiTextSanitizer {
                 // Keep code fences untouched
                 sb.append(segment)
             } else {
-                var seg = segment
+                sb.append(cleanSegment(segment, hasHttp, hasCite, hasEmptyLink, hasDoubleSpace))
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun cleanSegment(
+        segment: String,
+        hasHttp: Boolean,
+        hasCite: Boolean,
+        hasEmptyLink: Boolean,
+        hasDoubleSpace: Boolean
+    ): String {
+        var seg = segment
+        if (hasHttp) {
+            if (seg.contains("google", ignoreCase = true) && seg.contains("/url?", ignoreCase = true)) {
                 seg = GOOGLE_REDIRECT_MARKDOWN_REGEX.replace(seg) { m ->
                     val label = m.groupValues[1].trim()
                     val dest = unwrapGoogleRedirect(m.groupValues[2], "")
                     if (dest.isNotBlank() && label.isNotBlank()) "[$label]($dest)" else ""
                 }
+            }
+            if (seg.contains("google", ignoreCase = true) || seg.contains("gstatic", ignoreCase = true) ||
+                seg.contains("vertexaisearch", ignoreCase = true) || seg.contains("goo.gl", ignoreCase = true)
+            ) {
                 seg = INTERNAL_MARKDOWN_MEDIA_REGEX.replace(seg, "")
                 seg = INTERNAL_BARE_PLACEHOLDER_REGEX.replace(seg, "")
+            }
+            if (seg.contains("google", ignoreCase = true) && seg.contains("/url?", ignoreCase = true)) {
                 seg = GOOGLE_REDIRECT_URL_REGEX.replace(seg) { m -> unwrapGoogleRedirect(m.groupValues[1], m.value) }
-                seg = CITE_TAG_REGEX.replace(seg, "")
-                seg = EMPTY_MARKDOWN_LINK_REGEX.replace(seg, "")
-                // Clean orphan punctuation left when trailing links are stripped (e.g., "() " or ", .")
-                seg = seg.replace(Regex("""\(\s*\)"""), "")
-                // Clean doubled spaces left in the middle of sentences while preserving list indentation
-                seg = seg.replace(Regex("""(?<=\S)[ \t]{2,}"""), " ")
-                sb.append(seg)
             }
         }
-        return sb.toString()
+        if (hasCite) {
+            seg = CITE_TAG_REGEX.replace(seg, "")
+        }
+        if (hasEmptyLink || hasHttp) {
+            seg = EMPTY_MARKDOWN_LINK_REGEX.replace(seg, "")
+            if (seg.contains('(')) {
+                seg = EMPTY_PARENS_REGEX.replace(seg, "")
+            }
+        }
+        if (hasDoubleSpace || seg.contains("  ") || seg.contains('\t')) {
+            // Clean doubled spaces left in the middle of sentences while preserving list indentation
+            seg = MULTI_SPACE_REGEX.replace(seg, " ")
+        }
+        return seg
     }
 
     private fun unwrapGoogleRedirect(query: String, fallback: String): String {
@@ -217,11 +330,16 @@ object GeminiTextSanitizer {
             ?.substringAfter('=')
             ?.takeIf { it.isNotBlank() }
             ?: return fallback
-        val decoded = runCatching { URLDecoder.decode(target, Charsets.UTF_8.name()) }.getOrNull() ?: return fallback
-        return if (decoded.startsWith("http://") || decoded.startsWith("https://")) {
-            if (isIgnoredMediaUrl(decoded)) "" else decoded
-        } else {
-            fallback
+        val decoded = runCatching { URLDecoder.decode(target, Charsets.UTF_8.name()) }.getOrNull()?.trim() ?: return fallback
+        val low = decoded.lowercase()
+        val resolved = when {
+            low.startsWith("http://") || low.startsWith("https://") -> decoded
+            low.startsWith("//") && decoded.length > 4 && decoded.indexOf('.', 2) > 2 -> "https:$decoded"
+            low.startsWith("/gg-dl/") || low.startsWith("/gg/") ||
+                low.startsWith("/rd-gg-dl/") || low.startsWith("/rd-gg/") ||
+                low.startsWith("/aida/") -> "https://lh3.googleusercontent.com$decoded"
+            else -> return fallback
         }
+        return if (isIgnoredMediaUrl(resolved)) "" else resolved
     }
 }

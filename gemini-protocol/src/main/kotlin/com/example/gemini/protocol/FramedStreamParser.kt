@@ -14,6 +14,7 @@ import java.security.MessageDigest
 sealed interface ParsedStreamItem {
     data class TextUpdate(val delta: String, val fullTextSoFar: String) : ParsedStreamItem
     data class ThoughtUpdate(val delta: String, val fullThoughtSoFar: String) : ParsedStreamItem
+    data class StatusUpdate(val label: String) : ParsedStreamItem
     data class HandleUpdate(val handle: ConversationHandle) : ParsedStreamItem
     data class MediaFound(val item: GeminiMediaItem) : ParsedStreamItem
     data class ProtocolError(
@@ -33,20 +34,25 @@ class FramedStreamParser(
     private val differ: DeltaDiffer = DeltaDiffer()
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val lineBuffer = StringBuilder()
+    private val lineBuffer = StringBuilder(4096)
+    private var lineReadCursor = 0
     private var strippedAntiXssi = false
     private var expectedFrameSize: Int? = null
-    private val frameAccumulator = StringBuilder()
+    private val frameAccumulator = StringBuilder(2048)
 
     private var latestHandle = ConversationHandle()
     private val discoveredMedia = LinkedHashMap<String, GeminiMediaItem>()
     private var sawAnyWrbFrame = false
+    private var sawStreamTrailerWarning = false
+    private var lastEmittedStatus = ""
+    private var rememberedStreamMimeHint = ""
     private var rawSampleCount = 0
 
     fun currentHandle(): ConversationHandle = latestHandle
     fun currentText(): String = differ.currentText()
     fun currentThought(): String = differ.currentThought()
     fun currentMedia(): List<GeminiMediaItem> = discoveredMedia.values.toList()
+    fun sawNonFatalTrailerWarning(): Boolean = sawStreamTrailerWarning
 
     fun feedChunk(chunk: String): List<ParsedStreamItem> {
         if (chunk.isEmpty()) return emptyList()
@@ -57,7 +63,7 @@ class FramedStreamParser(
     fun finish(): List<ParsedStreamItem> {
         val items = drainBuffer(finalFlush = true).toMutableList()
         if (!sawAnyWrbFrame && items.none { it is ParsedStreamItem.ProtocolError }) {
-            val leftover = lineBuffer.toString().trim()
+            val leftover = remainingLineBuffer().trim()
             if (leftover.isNotBlank() && !leftover.startsWith(")]}'")) {
                 classifyRawHtmlOrTextFailure(leftover)?.let { items += it }
             }
@@ -73,19 +79,36 @@ class FramedStreamParser(
         return items
     }
 
+    private fun remainingLineBuffer(): String =
+        if (lineReadCursor >= lineBuffer.length) "" else lineBuffer.substring(lineReadCursor)
+
+    private fun compactLineBufferIfNeeded() {
+        if (lineReadCursor >= lineBuffer.length) {
+            lineBuffer.setLength(0)
+            lineReadCursor = 0
+        } else if (lineReadCursor > 8192 && lineReadCursor * 2 >= lineBuffer.length) {
+            lineBuffer.delete(0, lineReadCursor)
+            lineReadCursor = 0
+        }
+    }
+
     private fun drainBuffer(finalFlush: Boolean): List<ParsedStreamItem> {
         val results = mutableListOf<ParsedStreamItem>()
         while (true) {
-            val nl = lineBuffer.indexOf('\n')
+            val nl = lineBuffer.indexOf('\n', startIndex = lineReadCursor)
             val line = if (nl >= 0) {
-                val part = lineBuffer.substring(0, nl).trimEnd('\r')
-                lineBuffer.delete(0, nl + 1)
+                val end = if (nl > lineReadCursor && lineBuffer[nl - 1] == '\r') nl - 1 else nl
+                val part = lineBuffer.substring(lineReadCursor, end)
+                lineReadCursor = nl + 1
                 part
-            } else if (finalFlush && lineBuffer.isNotEmpty()) {
-                val part = lineBuffer.toString().trimEnd('\r')
+            } else if (finalFlush && lineReadCursor < lineBuffer.length) {
+                val end = if (lineBuffer[lineBuffer.length - 1] == '\r') lineBuffer.length - 1 else lineBuffer.length
+                val part = lineBuffer.substring(lineReadCursor, end)
                 lineBuffer.setLength(0)
+                lineReadCursor = 0
                 part
             } else {
+                compactLineBufferIfNeeded()
                 break
             }
 
@@ -183,7 +206,18 @@ class FramedStreamParser(
             if (frameType == "e") {
                 val errCode = (frame.getOrNull(1) as? JsonPrimitive)?.intOrNull
                 if (errCode != null && errCode != 0 && errCode != 4) {
-                    out += classifyNumericError(errCode, rawFrame)
+                    val hasProgress = latestHandle.conversationId.isNotBlank() ||
+                        differ.currentText().isNotBlank() ||
+                        discoveredMedia.isNotEmpty()
+                    // gRPC 15 (DATA_LOSS) and mid-turn 1/2/13 trailers occur when Gemini Web finishes
+                    // async media (Lyria music, images, canvas) or truncates the trailing chunk while
+                    // the complete turn is already stored on Google's side. Keep draining and reconcile!
+                    if (errCode == 15 || (hasProgress && (errCode == 1 || errCode == 2 || errCode == 13))) {
+                        sawStreamTrailerWarning = true
+                        emitStatusIfChanged("Syncing final result…", out)
+                    } else {
+                        out += classifyNumericError(errCode, rawFrame)
+                    }
                 }
                 continue
             }
@@ -239,9 +273,26 @@ class FramedStreamParser(
             // 3. Candidate text parts: primaryCand[1][0] (extract real media URLs before sanitizing placeholders)
             val textArray = primaryCand?.getOrNull(1) as? JsonArray
             val rawCumulativeText = extractCandidateText(textArray)
-            if (rawCumulativeText.isNotBlank()) {
-                extractMediaFromText(rawCumulativeText).forEach { item ->
-                    if (!discoveredMedia.containsKey(item.id)) {
+            val frameMimeHint = when {
+                rawCumulativeText.contains("music_generation_content", ignoreCase = true) -> "audio/x-music"
+                rawCumulativeText.contains("audio_generation_content", ignoreCase = true) -> "audio/*"
+                rawCumulativeText.contains("video_generation_content", ignoreCase = true) -> "video/*"
+                else -> ""
+            }
+            if (frameMimeHint.isNotBlank()) {
+                rememberedStreamMimeHint = frameMimeHint
+            }
+            val streamMimeHint = frameMimeHint.ifBlank { rememberedStreamMimeHint }
+            if (rawCumulativeText.isNotBlank() &&
+                (rawCumulativeText.contains("http", ignoreCase = true) ||
+                    rawCumulativeText.contains("data:", ignoreCase = true) ||
+                    rawCumulativeText.contains("googleusercontent.com", ignoreCase = true) ||
+                    rawCumulativeText.contains("/rd-gg", ignoreCase = true) ||
+                    rawCumulativeText.contains("/gg-dl/", ignoreCase = true))
+            ) {
+                extractMediaFromText(rawCumulativeText, streamMimeHint).forEach { item ->
+                    val existing = discoveredMedia[item.id]
+                    if (existing == null || (existing.kind == GeminiMediaKind.IMAGE && item.kind != GeminiMediaKind.IMAGE)) {
                         discoveredMedia[item.id] = item
                         out += ParsedStreamItem.MediaFound(item)
                     }
@@ -267,15 +318,102 @@ class FramedStreamParser(
             }
 
             // 5. Media (images, audio, music, voiceover, podcast, video across structured slots & objects)
-            val mediaItems = extractMediaItems(primaryCand, innerRoot)
+            val mediaItems = extractMediaItems(primaryCand, innerRoot, streamMimeHint)
             mediaItems.forEach { item ->
-                if (!discoveredMedia.containsKey(item.id)) {
+                val existing = discoveredMedia[item.id]
+                if (existing == null ||
+                    (existing.kind == GeminiMediaKind.IMAGE && item.kind != GeminiMediaKind.IMAGE) ||
+                    (existing.coverArtUrl.isBlank() && item.coverArtUrl.isNotBlank())
+                ) {
                     discoveredMedia[item.id] = item
                     out += ParsedStreamItem.MediaFound(item)
                 }
             }
+
+            // 6. Live Gemini activity status (real thinking headline, media generation, search, canvas)
+            val liveStatus = extractLiveStatusLabel(
+                rawCumulativeText = rawCumulativeText,
+                thoughtText = differ.currentThought(),
+                hasMedia = discoveredMedia.isNotEmpty(),
+                latestMedia = discoveredMedia.values.lastOrNull(),
+                isWritingText = cumulativeText.length > 24
+            )
+            if (!liveStatus.isNullOrBlank()) {
+                emitStatusIfChanged(liveStatus, out)
+            }
         }
         return out
+    }
+
+    private fun emitStatusIfChanged(label: String, out: MutableList<ParsedStreamItem>) {
+        val clean = label.trim().take(72)
+        if (clean.isNotEmpty() && clean != lastEmittedStatus) {
+            lastEmittedStatus = clean
+            out += ParsedStreamItem.StatusUpdate(clean)
+        }
+    }
+
+    private fun extractLiveStatusLabel(
+        rawCumulativeText: String,
+        thoughtText: String,
+        hasMedia: Boolean,
+        latestMedia: GeminiMediaItem?,
+        isWritingText: Boolean
+    ): String? {
+        // 1. Live generated media placeholder hints directly from Gemini
+        if (rawCumulativeText.contains("music_generation_content", ignoreCase = true)) {
+            return if (hasMedia) "Track ready" else "Composing track…"
+        }
+        if (rawCumulativeText.contains("audio_generation_content", ignoreCase = true)) {
+            return if (hasMedia) "Audio ready" else "Creating audio…"
+        }
+        if (rawCumulativeText.contains("image_generation_content", ignoreCase = true)) {
+            return if (hasMedia) "Image ready" else "Creating image…"
+        }
+        if (rawCumulativeText.contains("video_generation_content", ignoreCase = true)) {
+            return if (hasMedia) "Video ready" else "Generating video…"
+        }
+        if (rawCumulativeText.contains("immersive_entry_chip", ignoreCase = true)) {
+            return "Building interactive creation…"
+        }
+        if (rawCumulativeText.contains("google_search_content", ignoreCase = true)) {
+            return "Searching the web…"
+        }
+        if (rawCumulativeText.contains("youtube_content", ignoreCase = true)) {
+            return "Checking YouTube…"
+        }
+        if (rawCumulativeText.contains("map_content", ignoreCase = true)) {
+            return "Checking Maps…"
+        }
+        // 2. If real media just arrived, reflect it immediately
+        if (latestMedia != null) {
+            val noun = when (latestMedia.kind) {
+                GeminiMediaKind.MUSIC -> "Track ready"
+                GeminiMediaKind.PODCAST -> "Podcast ready"
+                GeminiMediaKind.VOICEOVER -> "Voiceover ready"
+                GeminiMediaKind.AUDIO -> "Audio ready"
+                GeminiMediaKind.VIDEO -> "Video ready"
+                GeminiMediaKind.IMAGE -> "Image ready"
+            }
+            return noun
+        }
+        // 3. Extract the most recent Gemini bold thinking step headline (e.g. **Composing neo-soul chords**)
+        if (thoughtText.isNotBlank() && !isWritingText) {
+            val headline = THINKING_HEADLINE_REGEX.findAll(thoughtText)
+                .lastOrNull()
+                ?.groupValues?.getOrNull(1)
+                ?.trim()
+                ?.take(56)
+            if (!headline.isNullOrBlank()) return headline
+            return "Thinking…"
+        }
+        // 4. Reflect active code/response writing while keeping phase clear
+        if (isWritingText) {
+            val fenceCount = rawCumulativeText.windowed(3).count { it == "```" }
+            if (fenceCount % 2 == 1) return "Writing code…"
+            return "Writing response…"
+        }
+        return null
     }
 
     private fun looksLikeRealErrorBlock(errBlock: JsonElement): Boolean {
@@ -333,53 +471,75 @@ class FramedStreamParser(
 
     private fun extractThoughtText(cand: JsonArray?): String {
         if (cand == null) return ""
-        // Known Gemini-API location: cand[37][0][0]
-        val slot37 = cand.getOrNull(37) as? JsonArray
-        val direct = ((slot37?.getOrNull(0) as? JsonArray)?.getOrNull(0) as? JsonPrimitive)
+        val slot37 = cand.getOrNull(37) ?: return ""
+        val direct = (((slot37 as? JsonArray)?.getOrNull(0) as? JsonArray)?.getOrNull(0) as? JsonPrimitive)
             ?.takeIf { it.isString }?.content
         if (!direct.isNullOrBlank()) return direct
-        // Alternative slot seen in newer builds: cand[37][0] as String
-        val alt = (slot37?.getOrNull(0) as? JsonPrimitive)?.takeIf { it.isString }?.content
-        return alt.orEmpty()
+        val alt = ((slot37 as? JsonArray)?.getOrNull(0) as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (!alt.isNullOrBlank()) return alt
+        val parts = mutableListOf<String>()
+        collectThoughtStrings(slot37, parts, depth = 0)
+        return parts.joinToString("\n\n").trim()
     }
 
-    private fun extractMediaFromText(rawText: String): List<GeminiMediaItem> {
+    private fun collectThoughtStrings(el: JsonElement, out: MutableList<String>, depth: Int) {
+        if (depth > 5) return
+        when (el) {
+            is JsonPrimitive -> {
+                if (el.isString && el.content.isNotBlank()) {
+                    out += el.content
+                }
+            }
+            is JsonArray -> el.forEach { collectThoughtStrings(it, out, depth + 1) }
+            else -> Unit
+        }
+    }
+
+    private fun extractMediaFromText(
+        rawText: String,
+        defaultMimeHint: String = ""
+    ): List<GeminiMediaItem> {
         val out = mutableListOf<GeminiMediaItem>()
         val urlsSeen = LinkedHashSet<String>()
-        // Check markdown links/images outside fenced code blocks first so alt/title hints are preserved
-        val mdLinkRegex = Regex("""(!?)\[([^\]]*)]\(\s*(https?://[^\s)]+|data:(?:image|audio)/[^\s)]+)\s*\)""", RegexOption.IGNORE_CASE)
-        val bareUrlRegex = Regex("""https?://[^\s\)\]>,"'`]+""", RegexOption.IGNORE_CASE)
-        val parts = rawText.split("```")
+        val parts = if (rawText.contains("```")) rawText.split("```") else listOf(rawText)
         parts.forEachIndexed { idx, segment ->
             if (idx % 2 == 1) return@forEachIndexed
-            mdLinkRegex.findAll(segment).forEach { m ->
+            MD_LINK_MEDIA_REGEX.findAll(segment).forEach { m ->
                 val isImageBang = m.groupValues[1] == "!"
                 val label = m.groupValues[2].trim()
                 val url = m.groupValues[3].trim()
-                val hint = if (isImageBang) "image/*" else ""
+                val hint = if (isImageBang) "image/*" else defaultMimeHint
                 tryBuildMediaItem(url, out, urlsSeen, siblingTitleHint = label, mimeHint = hint)
             }
-            bareUrlRegex.findAll(segment).forEach { m ->
+            BARE_URL_MEDIA_REGEX.findAll(segment).forEach { m ->
                 val url = m.value.trimEnd('.', ',', ';', ':')
-                val lower = url.lowercase()
+                val normalized = GeminiTextSanitizer.normalizeCandidateMediaUrl(url)
+                val lower = normalized.lowercase()
                 val looksLikeGeneratedGoogleMedia = lower.contains("googleusercontent.com/gg") ||
                     lower.contains("googleusercontent.com/rd-gg") ||
                     lower.contains("googleusercontent.com/aida") ||
-                    lower.contains("contrib.googleusercontent.com/")
+                    lower.contains("contrib.googleusercontent.com/") ||
+                    lower.contains("contribution.usercontent.google.com/") ||
+                    lower.contains("storage.googleapis.com/")
                 val looksLikeDirectMediaExt = lower.substringBefore('?').substringBefore('#').let { p ->
                     p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".jpeg") || p.endsWith(".webp") ||
                         p.endsWith(".mp3") || p.endsWith(".m4a") || p.endsWith(".wav") || p.endsWith(".ogg") ||
+                        p.endsWith(".aac") || p.endsWith(".opus") || p.endsWith(".flac") ||
                         p.endsWith(".mp4") || p.endsWith(".webm")
                 }
                 if (looksLikeGeneratedGoogleMedia || looksLikeDirectMediaExt) {
-                    tryBuildMediaItem(url, out, urlsSeen)
+                    tryBuildMediaItem(normalized, out, urlsSeen, mimeHint = defaultMimeHint)
                 }
             }
         }
         return out
     }
 
-    private fun extractMediaItems(cand: JsonArray?, innerRoot: JsonArray?): List<GeminiMediaItem> {
+    private fun extractMediaItems(
+        cand: JsonArray?,
+        innerRoot: JsonArray?,
+        defaultMimeHint: String = ""
+    ): List<GeminiMediaItem> {
         val found = mutableListOf<GeminiMediaItem>()
         val urlsSeen = LinkedHashSet<String>()
 
@@ -389,26 +549,26 @@ class FramedStreamParser(
             if (slot1 != null) {
                 slot1.forEachIndexed { idx, el ->
                     if (idx > 0 || el !is JsonPrimitive) {
-                        scanJsonForMedia(el, found, urlsSeen)
+                        scanJsonForMedia(el, found, urlsSeen, siblingMimeHint = defaultMimeHint)
                     }
                 }
             }
             // Generated images array (cand[12][7][0] in HanaokaYuzu/Gemini-API) and web images (cand[12][1])
             val slot12 = cand.getOrNull(12)
             if (slot12 != null) {
-                scanJsonForMedia(slot12, found, urlsSeen)
+                scanJsonForMedia(slot12, found, urlsSeen, siblingMimeHint = defaultMimeHint)
             }
             // Scan remaining higher-index extension slots (e.g., music, voiceover, podcast, video gate)
             for (idx in 13 until cand.size) {
                 val el = cand.getOrNull(idx) ?: continue
                 if (idx == 37) continue // thinking slot already extracted
-                scanJsonForMedia(el, found, urlsSeen)
+                scanJsonForMedia(el, found, urlsSeen, siblingMimeHint = defaultMimeHint)
             }
         }
         if (innerRoot != null) {
             for (idx in 5 until innerRoot.size) {
                 val el = innerRoot.getOrNull(idx) ?: continue
-                scanJsonForMedia(el, found, urlsSeen)
+                scanJsonForMedia(el, found, urlsSeen, siblingMimeHint = defaultMimeHint)
             }
         }
         return found
@@ -460,7 +620,10 @@ class FramedStreamParser(
                     (element[k] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content?.trim()?.take(80)
                 }.orEmpty().ifBlank { siblingTitleHint }
                 val objCover = listOf("coverArtUrl", "coverUrl", "cover", "thumbnail", "thumbnailUrl", "poster").firstNotNullOfOrNull { k ->
-                    (element[k] as? JsonPrimitive)?.takeIf { it.isString && (it.content.startsWith("http://") || it.content.startsWith("https://")) }?.content?.trim()
+                    (element[k] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let {
+                        val norm = GeminiTextSanitizer.normalizeCandidateMediaUrl(it)
+                        if (norm.startsWith("http://") || norm.startsWith("https://")) norm else null
+                    }
                 }.orEmpty().ifBlank { siblingCoverHint }
                 val objMime = listOf("mimeType", "mime_type", "contentType", "type").firstNotNullOfOrNull { k ->
                     (element[k] as? JsonPrimitive)?.takeIf { it.isString && it.content.contains('/') }?.content?.trim()
@@ -492,10 +655,11 @@ class FramedStreamParser(
         siblingCoverHint: String = "",
         mimeHint: String = ""
     ) {
-        val raw = rawInput.trim()
+        val raw = GeminiTextSanitizer.normalizeCandidateMediaUrl(rawInput)
         val isHttp = raw.startsWith("https://") || raw.startsWith("http://")
         val isData = raw.startsWith("data:image/", ignoreCase = true) ||
-            raw.startsWith("data:audio/", ignoreCase = true)
+            raw.startsWith("data:audio/", ignoreCase = true) ||
+            raw.startsWith("data:video/", ignoreCase = true)
         if (!isHttp && !isData) return
         val lower = raw.lowercase()
         // Ignore internal Google placeholders, branding, search, redirect, favicon, and avatar URLs
@@ -504,37 +668,47 @@ class FramedStreamParser(
         }
         val pathWithoutQuery = lower.substringBefore('?').substringBefore('#')
         val mimeLower = mimeHint.lowercase()
+        val titleLower = siblingTitleHint.lowercase()
+        val isGoogleMediaHost = lower.contains("googleusercontent.com/gg") ||
+            lower.contains("googleusercontent.com/rd-gg") ||
+            lower.contains("googleusercontent.com/aida") ||
+            lower.contains("contrib.googleusercontent.com/") ||
+            lower.contains("contribution.usercontent.google.com/") ||
+            lower.contains("storage.googleapis.com/")
         val kind = when {
-            lower.startsWith("data:image/") ||
-                lower.contains("googleusercontent.com/gg-dl") ||
-                lower.contains("googleusercontent.com/gg/") ||
-                lower.contains("googleusercontent.com/rd-gg-dl") ||
-                lower.contains("googleusercontent.com/rd-gg") ||
-                lower.contains("googleusercontent.com/aida") ||
-                lower.contains("contrib.googleusercontent.com/") ||
-                lower.contains("generated_image") ||
-                pathWithoutQuery.endsWith(".png") || pathWithoutQuery.endsWith(".jpg") ||
-                pathWithoutQuery.endsWith(".jpeg") || pathWithoutQuery.endsWith(".webp") -> GeminiMediaKind.IMAGE
+            // Respect explicit audio/video MIME types FIRST so gg/rd-gg audio streams aren't misclassified as images
+            lower.startsWith("data:audio/") || mimeLower.startsWith("audio/") -> when {
+                lower.contains("podcast") || titleLower.contains("podcast") -> GeminiMediaKind.PODCAST
+                lower.contains("voiceover") || titleLower.contains("voiceover") -> GeminiMediaKind.VOICEOVER
+                mimeLower == "audio/x-music" || lower.contains("lyria") || lower.contains("music") ||
+                    titleLower.contains("track") || titleLower.contains("song") ||
+                    titleLower.contains("music") || titleLower.contains("beat") -> GeminiMediaKind.MUSIC
+                else -> GeminiMediaKind.AUDIO
+            }
+            mimeLower.startsWith("video/") -> GeminiMediaKind.VIDEO
             lower.contains("podcast") && (pathWithoutQuery.endsWith(".mp3") || pathWithoutQuery.endsWith(".m4a") ||
-                pathWithoutQuery.endsWith(".wav") || pathWithoutQuery.endsWith(".ogg") || lower.contains("googleusercontent.com") || mimeLower.startsWith("audio/")) -> GeminiMediaKind.PODCAST
-            lower.contains("lyria") || (lower.contains("music") && (pathWithoutQuery.endsWith(".mp3") || pathWithoutQuery.endsWith(".m4a") ||
-                pathWithoutQuery.endsWith(".wav") || pathWithoutQuery.endsWith(".ogg") || lower.contains("googleusercontent.com") || mimeLower.startsWith("audio/"))) -> GeminiMediaKind.MUSIC
-            lower.contains("voiceover") && (pathWithoutQuery.endsWith(".mp3") || pathWithoutQuery.endsWith(".wav") || pathWithoutQuery.endsWith(".m4a") || mimeLower.startsWith("audio/")) -> GeminiMediaKind.VOICEOVER
-            lower.startsWith("data:audio/") ||
-                pathWithoutQuery.endsWith(".mp3") || pathWithoutQuery.endsWith(".m4a") ||
+                pathWithoutQuery.endsWith(".wav") || pathWithoutQuery.endsWith(".ogg") || lower.contains("googleusercontent.com") || lower.contains("usercontent.google.com")) -> GeminiMediaKind.PODCAST
+            lower.contains("lyria") || ((lower.contains("music") || titleLower.startsWith("music:")) && (pathWithoutQuery.endsWith(".mp3") || pathWithoutQuery.endsWith(".m4a") ||
+                pathWithoutQuery.endsWith(".wav") || pathWithoutQuery.endsWith(".ogg") || lower.contains("googleusercontent.com") || lower.contains("usercontent.google.com"))) -> GeminiMediaKind.MUSIC
+            lower.contains("voiceover") && (pathWithoutQuery.endsWith(".mp3") || pathWithoutQuery.endsWith(".wav") || pathWithoutQuery.endsWith(".m4a")) -> GeminiMediaKind.VOICEOVER
+            pathWithoutQuery.endsWith(".mp3") || pathWithoutQuery.endsWith(".m4a") ||
                 pathWithoutQuery.endsWith(".wav") || pathWithoutQuery.endsWith(".ogg") ||
                 pathWithoutQuery.endsWith(".aac") || pathWithoutQuery.endsWith(".opus") ||
                 pathWithoutQuery.endsWith(".flac") -> GeminiMediaKind.AUDIO
             pathWithoutQuery.endsWith(".mp4") || pathWithoutQuery.endsWith(".webm") ||
-                ((lower.contains("veo") || mimeLower.startsWith("video/")) && lower.contains("googleusercontent.com")) -> GeminiMediaKind.VIDEO
-            mimeLower.startsWith("image/") -> GeminiMediaKind.IMAGE
-            mimeLower.startsWith("audio/") -> GeminiMediaKind.AUDIO
-            mimeLower.startsWith("video/") -> GeminiMediaKind.VIDEO
+                (lower.contains("veo") && (lower.contains("googleusercontent.com") || lower.contains("usercontent.google.com"))) -> GeminiMediaKind.VIDEO
+            lower.startsWith("data:image/") ||
+                isGoogleMediaHost ||
+                lower.contains("generated_image") ||
+                pathWithoutQuery.endsWith(".png") || pathWithoutQuery.endsWith(".jpg") ||
+                pathWithoutQuery.endsWith(".jpeg") || pathWithoutQuery.endsWith(".webp") ||
+                mimeLower.startsWith("image/") -> GeminiMediaKind.IMAGE
             else -> null
         } ?: return
 
         if (!urlsSeen.add(raw)) return
         val mime = when {
+            mimeLower == "audio/x-music" -> "audio/mpeg"
             mimeLower.startsWith("image/") || mimeLower.startsWith("audio/") || mimeLower.startsWith("video/") -> mimeLower
             kind == GeminiMediaKind.IMAGE -> if (lower.startsWith("data:image/jpeg") || pathWithoutQuery.endsWith(".jpg") || pathWithoutQuery.endsWith(".jpeg")) "image/jpeg" else "image/png"
             kind == GeminiMediaKind.VIDEO -> "video/mp4"
@@ -627,6 +801,16 @@ class FramedStreamParser(
     }
 
     companion object {
+        private val MD_LINK_MEDIA_REGEX = Regex(
+            """(!?)\[([^\]]*)]\(\s*((?:https?:|//|/(?:gg|gg-dl|rd-gg|rd-gg-dl|aida)/)[^\s)]+|data:(?:image|audio|video)/[^\s)]+)\s*\)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val BARE_URL_MEDIA_REGEX = Regex(
+            """(?:https?://|//(?:lh\d*|contrib|contribution)\.(?:googleusercontent|google|ggpht|storage\.googleapis)\.com/|/(?:gg-dl|gg|rd-gg-dl|rd-gg|aida)/)[^\s\)\]>,"'`]+""",
+            RegexOption.IGNORE_CASE
+        )
+        private val THINKING_HEADLINE_REGEX = Regex("""\*\*([^*\n]{3,64})\*\*""")
+
         fun classifyHttpFailure(statusCode: Int, body: String, retryAfterHeader: String? = null): ParsedStreamItem.ProtocolError {
             val retrySec = retryAfterHeader?.trim()?.toIntOrNull()
             val lower = body.lowercase()

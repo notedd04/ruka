@@ -9,8 +9,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.Process
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
@@ -184,7 +186,14 @@ class AiWorkerProcessService : Service() {
     @Volatile
     private var lastDiskFlushMs: Long = 0L
 
+    @Volatile
+    private var heartbeatJob: Job? = null
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
     private val snapshotLock = Any()
+    private val diskWriteLock = Any()
     private val pendingToolGateWaiters = ConcurrentHashMap<String, CompletableDeferred<Pair<Boolean, String>>>()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -195,13 +204,45 @@ class AiWorkerProcessService : Service() {
     }
 
     override fun onDestroy() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
         activeExecutionJob?.cancel()
+        releaseExecutionLocks()
         serviceScope.cancel()
         super.onDestroy()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action ?: return START_NOT_STICKY
+        val action = intent?.action
+        if (action == null) {
+            if (activeExecutionJob?.isActive == true) {
+                return START_STICKY
+            }
+            val diskSnap = readJournalDisk(this)
+            val pendingReqs = AiWorkerTurnRequest.listDisk(this)
+            val resumeReq = diskSnap?.takeIf { it.isOngoing() }?.let { snap ->
+                pendingReqs.firstOrNull { it.taskId == snap.taskId }
+            } ?: pendingReqs.lastOrNull()
+            if (resumeReq != null) {
+                launchTurnInWorker(resumeReq)
+                return START_STICKY
+            }
+            if (diskSnap != null && diskSnap.isOngoing()) {
+                val interrupted = diskSnap.copy(
+                    status = AiWorkerTaskStatus.FAILED,
+                    toolStatus = null,
+                    errorCode = "WORKER_RESTARTED",
+                    errorMessage = "Background engine restarted before turn finished.",
+                    updatedAtMillis = System.currentTimeMillis(),
+                    completedAtMillis = System.currentTimeMillis(),
+                    processPid = Process.myPid()
+                )
+                synchronized(snapshotLock) { currentJournalSnapshot = interrupted }
+                writeJournalDisk(this, interrupted, syncToDisk = true)
+            }
+            scheduleGracefulStop()
+            return START_NOT_STICKY
+        }
 
         when (action) {
             ACTION_EXECUTE_TURN -> {
@@ -367,6 +408,8 @@ class AiWorkerProcessService : Service() {
     private fun launchTurnInWorker(request: AiWorkerTurnRequest) {
         pendingToolGateWaiters.values.forEach { it.complete(false to "Superseded by new turn") }
         pendingToolGateWaiters.clear()
+        heartbeatJob?.cancel()
+        heartbeatJob = null
         activeExecutionJob?.cancel()
 
         val initialSnapshot = AiWorkerJournalSnapshot(
@@ -381,9 +424,10 @@ class AiWorkerProcessService : Service() {
             processPid = Process.myPid()
         )
         synchronized(snapshotLock) { currentJournalSnapshot = initialSnapshot }
-        writeJournalDisk(this, initialSnapshot)
+        writeJournalDisk(this, initialSnapshot, syncToDisk = true)
         lastDiskFlushMs = System.currentTimeMillis()
         startAsForeground(initialSnapshot)
+        acquireExecutionLocks()
 
         activeRequest = request
         val container = AioContainer.getInstance(applicationContext)
@@ -391,6 +435,18 @@ class AiWorkerProcessService : Service() {
         activeEngine = engine
 
         activeExecutionJob = serviceScope.launch {
+            heartbeatJob?.cancel()
+            heartbeatJob = launch {
+                while (true) {
+                    delay(2_000L)
+                    val cur = synchronized(snapshotLock) { currentJournalSnapshot }
+                    if (cur != null && cur.taskId == request.taskId && cur.isOngoing()) {
+                        mutateSnapshot(forceFlush = false) { snap ->
+                            snap.copy(updatedAtMillis = System.currentTimeMillis())
+                        }
+                    }
+                }
+            }
             var capturedError = false
             val callbacks = object : AiTurnCallbacks {
                 override fun onStatus(message: String?) {
@@ -604,6 +660,9 @@ class AiWorkerProcessService : Service() {
                     )
                 }
             } finally {
+                heartbeatJob?.cancel()
+                heartbeatJob = null
+                releaseExecutionLocks()
                 AiWorkerTurnRequest.deleteDisk(this@AiWorkerProcessService, request.taskId)
                 activeEngine = null
                 activeRequest = null
@@ -624,12 +683,63 @@ class AiWorkerProcessService : Service() {
             next
         }
         val now = System.currentTimeMillis()
-        if (forceFlush || now - lastDiskFlushMs >= 120L) {
+        val flushIntervalMs = if (updated.streamedText.length > 16_000) 160L else 75L
+        if (forceFlush) {
             lastDiskFlushMs = now
-            writeJournalDisk(this, updated)
+            synchronized(diskWriteLock) {
+                writeJournalDisk(this, updated, syncToDisk = true)
+            }
+        } else if (now - lastDiskFlushMs >= flushIntervalMs) {
+            lastDiskFlushMs = now
+            serviceScope.launch(Dispatchers.IO) {
+                val latest = synchronized(snapshotLock) { currentJournalSnapshot } ?: updated
+                synchronized(diskWriteLock) {
+                    writeJournalDisk(this@AiWorkerProcessService, latest, syncToDisk = false)
+                }
+            }
         }
         if (updateNotification) {
             updateNotification(updated)
+        }
+    }
+
+    private fun acquireExecutionLocks() {
+        runCatching {
+            if (wakeLock == null) {
+                val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AIO:WorkstationEngineWakeLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(15 * 60 * 1000L)
+            }
+        }
+        runCatching {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(mode, "AIO:WorkstationEngineWifiLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseExecutionLocks() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
         }
     }
 
@@ -646,12 +756,15 @@ class AiWorkerProcessService : Service() {
 
     private fun startAsForeground(journal: AiWorkerJournalSnapshot) {
         val notif = buildWorkerNotification(journal)
-        runCatching {
+        val startedFg = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             } else {
                 startForeground(NOTIFICATION_ID, notif)
             }
+        }
+        if (startedFg.isFailure) {
+            updateNotification(journal)
         }
     }
 
@@ -745,9 +858,13 @@ class AiWorkerProcessService : Service() {
             }.getOrNull()
         }
 
-        fun writeJournalDisk(context: Context, journal: AiWorkerJournalSnapshot) {
+        fun writeJournalDisk(
+            context: Context,
+            journal: AiWorkerJournalSnapshot,
+            syncToDisk: Boolean = true
+        ) {
             val file = getJournalFile(context)
-            AtomicDiskWriter.writeTextAtomically(file, journal.toJson())
+            AtomicDiskWriter.writeTextAtomically(file, journal.toJson(), syncToDisk = syncToDisk)
         }
 
         fun clearJournalDisk(context: Context) {

@@ -61,6 +61,7 @@ import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -254,8 +255,30 @@ fun MarkdownMessageContent(
     val tokens = LocalAioVisualTokens.current
     val primaryColor = MaterialTheme.colorScheme.primary
     val codeChipBg = MaterialTheme.colorScheme.surfaceContainerHigh
-    val blocks = remember(markdown, isStreaming, isVerifying, suppressStreamingDraftCard) {
-        parseMarkdownBlocks(markdown, isStreaming, isVerifying, suppressStreamingDraftCard)
+    val blocks = if (isStreaming && markdown.length > 640) {
+        val splitOffset = remember(markdown) { findSafeMarkdownSplitOffset(markdown) }
+        if (splitOffset > 200 && splitOffset < markdown.length - 16) {
+            val anchorSig = markdown.substring((splitOffset - 24).coerceAtLeast(0), splitOffset)
+            val stablePrefix = remember(splitOffset, anchorSig) {
+                markdown.substring(0, splitOffset)
+            }
+            val liveSuffix = markdown.substring(splitOffset)
+            val prefixBlocks = remember(stablePrefix, isVerifying, suppressStreamingDraftCard) {
+                parseMarkdownBlocks(stablePrefix, isStreaming = true, isVerifying = isVerifying, suppressStreamingDraftCard = suppressStreamingDraftCard)
+            }
+            val suffixBlocks = remember(liveSuffix, isVerifying, suppressStreamingDraftCard) {
+                parseMarkdownBlocks(liveSuffix, isStreaming = true, isVerifying = isVerifying, suppressStreamingDraftCard = suppressStreamingDraftCard)
+            }
+            prefixBlocks + suffixBlocks
+        } else {
+            remember(markdown, isStreaming, isVerifying, suppressStreamingDraftCard) {
+                parseMarkdownBlocks(markdown, isStreaming, isVerifying, suppressStreamingDraftCard)
+            }
+        }
+    } else {
+        remember(markdown, isStreaming, isVerifying, suppressStreamingDraftCard) {
+            parseMarkdownBlocks(markdown, isStreaming, isVerifying, suppressStreamingDraftCard)
+        }
     }
 
     val foldCutoffIndex = remember(blocks, isStreaming, foldLongReplies) {
@@ -1593,12 +1616,21 @@ private fun InlineAudioPlayerCard(
                         .size(48.dp)
                         .testTag("inline_audio_play_btn")
                 ) {
+                    val isCardBuffering = isCurrent && playbackState.isBuffering
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause audio" else "Play audio",
-                            modifier = Modifier.size(22.dp)
-                        )
+                        if (isCardBuffering) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause audio" else "Play audio",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1621,7 +1653,9 @@ private fun InlineAudioPlayerCard(
                         )
                     }
                     Text(
-                        text = if (durationMs > 0) {
+                        text = if (isCurrent && playbackState.isBuffering) {
+                            "Buffering audio…"
+                        } else if (durationMs > 0) {
                             "${formatMs(positionMs)} / ${formatMs(durationMs)}"
                         } else if (isHttpStream) {
                             if (savedOnce) "Saved on device" else "Ready to stream"
@@ -2991,6 +3025,71 @@ private val LEAKED_CSS_RULE_REGEX = Regex(
     """^(?:[.#@:a-zA-Z][\w\s,.:>+~*#()\[\]"'=-]*\{[\s\S]*?:[\s\S]*?\}|@(?:keyframes|media)\b[\s\S]*\{)""",
     RegexOption.MULTILINE
 )
+private val MD_IMAGE_LINE_REGEX = Regex("""^!\[([^\]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
+private val MD_AUDIO_LINE_REGEX = Regex(
+    """^(?:!?\[((?:Music|Audio|Podcast|Voiceover)[^\]]*)]\(((?:https?://[^)\s]+)|(?:aio-media-ref://[^)\s]+))\)|!?\[([^\]]*)]\(((?:aio-audio://[^)\s]+)|(?:aio-media-ref://[^)\s]+)|(?:https?://(?:127\.0\.0\.1|localhost):\d+/stream/[^)\s]+)|(?:https?://[^)\s]+\.(?:mp3|wav|m4a|ogg|aac|opus|flac)(?:\?[^)\s]*)?)))(?:\s+"[^"]*")?\s*$""",
+    RegexOption.IGNORE_CASE
+)
+private val MD_EMBEDDED_AIO_AUDIO_REGEX = Regex(
+    """!?\[((?:Music|Audio|Podcast|Voiceover)[^\]]*)]\(((?:https?://|aio-audio://|aio-media-ref://)[^)\s]+)\)|!?\[([^\]]*)]\((aio-audio://[^)\s]+)\)|(?:^|\s)(aio-audio://[^\s)\]]+)""",
+    RegexOption.IGNORE_CASE
+)
+private val MD_EMBEDDED_AIO_MEDIA_REGEX = Regex(
+    """!\[([^\]]*)]\(((?:aio-media://|aio-media-ref://|https?://|data:image/)[^)\s]+)\)""",
+    RegexOption.IGNORE_CASE
+)
+private val MD_DUSK_FILE_MARKER_REGEX = Regex("""^\[\[DUSK_FILE:([^:|]+):([^|]+)\|(\d*)\|([^\]]*)]]\s*$""")
+private val MD_AIO_ATTACH_MARKER_REGEX = Regex("""^\[\[AIO_ATTACH:aio://project/([^/|\s]+)/([^|@\]]+)(?:@r(\d+))?(?:\|([^\]]*))?]]\s*$""")
+private val MD_DUSK_LINK_REGEX = Regex("""^(?:[-*]\s+)?\[([^\]]+)]\((dusk://project/([^/\s]+)/([^)\s]+))\)\s*$""")
+private val MD_AIO_LINK_REGEX = Regex("""^(?:[-*]\s+)?\[([^\]]+)]\((aio://project/([^/\s]+)/([^)@\s]+)(?:@r(\d+))?)\)\s*$""")
+private val MD_ORDERED_ITEM_REGEX = Regex("""^(\d{1,3})\.\s+(.+)$""")
+private val MD_ORDERED_PREFIX_REGEX = Regex("""^\d{1,3}\.\s+""")
+private val MD_COLLAPSE_SPACES_REGEX = Regex("""[ \t]{2,}""")
+private val MD_WORKSPACE_FILE_REGEX = Regex(
+    """^[A-Za-z0-9._-]+\.(?:kt|kts|html|htm|js|ts|css|json|md|xml|py|svg)$""",
+    RegexOption.IGNORE_CASE
+)
+private val MD_INLINE_LINK_REGEX = Regex("""\[([^\]]+)]\((https?://[^)\s]+)\)""")
+private val CODE_HIGHLIGHT_TOKEN_REGEX = Regex("""(\w+|\s+|[^\w\s]+)""")
+private val SPEECH_FENCE_REGEX = Regex("""```[\s\S]*?(?:```|$)""")
+private val SPEECH_MARKER_REGEX = Regex("""\[\[(?:DUSK_FILE|AIO_ATTACH):[^\]]*]]""")
+private val SPEECH_IMAGE_REGEX = Regex("""!\[[^\]]*]\([^)]*\)""")
+private val SPEECH_LINK_REGEX = Regex("""\[([^\]]+)]\(([^)]+)\)""")
+private val SPEECH_URL_REGEX = Regex("""https?://\S+""")
+private val SPEECH_HTML_TAG_REGEX = Regex("""<[^>]+>""")
+private val SPEECH_HEADING_REGEX = Regex("""(?m)^\s{0,3}#{1,6}\s*""")
+private val SPEECH_HR_REGEX = Regex("""(?m)^\s*(?:---|\*\*\*|___)\s*$""")
+private val SPEECH_WS_REGEX = Regex("""\s+""")
+
+/**
+ * Finds the last clean `\n\n` boundary outside open code/math fences and away from unfenced
+ * creation blocks so streaming prefix parsing produces identical blocks while avoiding O(N) re-parses.
+ */
+private fun findSafeMarkdownSplitOffset(markdown: String): Int {
+    if (markdown.length < 640) return -1
+    var inFence = false
+    var inMath = false
+    var lastSafeBoundary = -1
+    var i = 0
+    val len = markdown.length
+    while (i < len) {
+        val lineEnd = markdown.indexOf('\n', i).let { if (it < 0) len else it }
+        val line = markdown.substring(i, lineEnd).trimStart()
+        if (line.startsWith("```")) {
+            inFence = !inFence
+        } else if (!inFence && line.startsWith("$$") && (line == "$$" || !line.removePrefix("$$").endsWith("$$"))) {
+            inMath = !inMath
+        } else if (!inFence && !inMath && line.isEmpty() && i > 200 && lineEnd + 1 < len) {
+            val nextSliceStart = (lineEnd + 1).coerceAtMost(len)
+            val nextChar = markdown[nextSliceStart]
+            if (nextChar != '@' && nextChar != '<' && nextChar != '|') {
+                lastSafeBoundary = nextSliceStart
+            }
+        }
+        i = lineEnd + 1
+    }
+    return lastSafeBoundary
+}
 
 internal fun parseMarkdownBlocks(
     raw: String,
@@ -3000,23 +3099,14 @@ internal fun parseMarkdownBlocks(
 ): List<MarkdownBlock> {
     val lines = raw.replace("\r\n", "\n").lines()
     val result = mutableListOf<MarkdownBlock>()
-    val imageLineRegex = Regex("""^!\[([^\]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
-    val audioLineRegex = Regex(
-        """^(?:!?\[((?:Music|Audio|Podcast|Voiceover)[^\]]*)]\(((?:https?://[^)\s]+)|(?:aio-media-ref://[^)\s]+))\)|!?\[([^\]]*)]\(((?:aio-audio://[^)\s]+)|(?:aio-media-ref://[^)\s]+)|(?:https?://(?:127\.0\.0\.1|localhost):\d+/stream/[^)\s]+)|(?:https?://[^)\s]+\.(?:mp3|wav|m4a|ogg|aac|opus|flac)(?:\?[^)\s]*)?)))(?:\s+"[^"]*")?\s*$""",
-        RegexOption.IGNORE_CASE
-    )
-    val embeddedAioAudioRegex = Regex(
-        """!?\[((?:Music|Audio|Podcast|Voiceover)[^\]]*)]\(((?:https?://|aio-audio://|aio-media-ref://)[^)\s]+)\)|!?\[([^\]]*)]\((aio-audio://[^)\s]+)\)|(?:^|\s)(aio-audio://[^\s)\]]+)""",
-        RegexOption.IGNORE_CASE
-    )
-    val embeddedAioMediaRegex = Regex(
-        """!\[([^\]]*)]\(((?:aio-media://|aio-media-ref://|https?://|data:image/)[^)\s]+)\)""",
-        RegexOption.IGNORE_CASE
-    )
-    val duskFileMarkerRegex = Regex("""^\[\[DUSK_FILE:([^:|]+):([^|]+)\|(\d*)\|([^\]]*)]]\s*$""")
-    val aioAttachMarkerRegex = Regex("""^\[\[AIO_ATTACH:aio://project/([^/|\s]+)/([^|@\]]+)(?:@r(\d+))?(?:\|([^\]]*))?]]\s*$""")
-    val duskMarkdownLinkRegex = Regex("""^(?:[-*]\s+)?\[([^\]]+)]\((dusk://project/([^/\s]+)/([^)\s]+))\)\s*$""")
-    val aioMarkdownLinkRegex = Regex("""^(?:[-*]\s+)?\[([^\]]+)]\((aio://project/([^/\s]+)/([^)@\s]+)(?:@r(\d+))?)\)\s*$""")
+    val imageLineRegex = MD_IMAGE_LINE_REGEX
+    val audioLineRegex = MD_AUDIO_LINE_REGEX
+    val embeddedAioAudioRegex = MD_EMBEDDED_AIO_AUDIO_REGEX
+    val embeddedAioMediaRegex = MD_EMBEDDED_AIO_MEDIA_REGEX
+    val duskFileMarkerRegex = MD_DUSK_FILE_MARKER_REGEX
+    val aioAttachMarkerRegex = MD_AIO_ATTACH_MARKER_REGEX
+    val duskMarkdownLinkRegex = MD_DUSK_LINK_REGEX
+    val aioMarkdownLinkRegex = MD_AIO_LINK_REGEX
     var emittedCreationOrDraft = false
     var i = 0
     while (i < lines.size) {
@@ -3279,7 +3369,7 @@ internal fun parseMarkdownBlocks(
                 i++
             }
             else -> {
-                val orderedMatch = Regex("""^(\d{1,3})\.\s+(.+)$""").find(trimmed)
+                val orderedMatch = MD_ORDERED_ITEM_REGEX.find(trimmed)
                 if (orderedMatch != null) {
                     val num = orderedMatch.groupValues[1].toIntOrNull() ?: 1
                     result.add(MarkdownBlock.OrderedItem(num, orderedMatch.groupValues[2]))
@@ -3294,7 +3384,7 @@ internal fun parseMarkdownBlocks(
                         if (next.isEmpty() || next.startsWith("#") || next.startsWith("```") ||
                         next.startsWith("- ") || next.startsWith("* ") || next.startsWith("> ") ||
                         next == "---" || next == "***" || next == "___" ||
-                        Regex("""^\d{1,3}\.\s+""").containsMatchIn(next) ||
+                        MD_ORDERED_PREFIX_REGEX.containsMatchIn(next) ||
                         next.startsWith("$$") || next.startsWith("|") ||
                         audioLineRegex.matches(next) || imageLineRegex.matches(next) ||
                         duskFileMarkerRegex.matches(next) || aioAttachMarkerRegex.matches(next) ||
@@ -3316,7 +3406,7 @@ internal fun parseMarkdownBlocks(
                     if (audioMatches.isNotEmpty() || mediaMatches.isNotEmpty()) {
                         var cleanedProse = embeddedAioAudioRegex.replace(paraText, "")
                         cleanedProse = embeddedAioMediaRegex.replace(cleanedProse, "")
-                            .replace(Regex("""[ \t]{2,}"""), " ")
+                            .replace(MD_COLLAPSE_SPACES_REGEX, " ")
                             .trim()
                         if (cleanedProse.isNotBlank()) {
                             result.add(MarkdownBlock.Paragraph(cleanedProse, isStreamingUnclosed = false))
@@ -3380,9 +3470,7 @@ private fun looksLikeWorkspaceFilePath(token: String): Boolean {
     val clean = token.trim()
     if (clean.contains(' ') || clean.length < 3) return false
     if (clean.startsWith("src/") || clean.startsWith(".aio/") || clean.startsWith("assets/")) return true
-    return clean.contains('/') ||
-        Regex("""^[A-Za-z0-9._-]+\.(?:kt|kts|html|htm|js|ts|css|json|md|xml|py|svg)$""", RegexOption.IGNORE_CASE)
-            .matches(clean)
+    return clean.contains('/') || MD_WORKSPACE_FILE_REGEX.matches(clean)
 }
 
 private fun buildInlineAnnotated(
@@ -3393,7 +3481,7 @@ private fun buildInlineAnnotated(
     onOpenExternalUrl: ((String) -> Unit)? = null
 ): AnnotatedString = buildAnnotatedString {
     var idx = 0
-    val linkRegex = Regex("""\[([^\]]+)]\((https?://[^)\s]+)\)""")
+    val linkRegex = MD_INLINE_LINK_REGEX
     while (idx < text.length) {
         val linkMatch = if (text[idx] == '[') linkRegex.matchAt(text, idx) else null
         when {
@@ -3499,7 +3587,7 @@ private fun highlightCodeAnnotated(code: String, tokens: AioVisualTokens): Annot
         if (trimmed.startsWith("//") || trimmed.startsWith("#")) {
             withStyle(SpanStyle(color = tokens.codeComment)) { append(line) }
         } else {
-            val found = Regex("""(\w+|\s+|[^\w\s]+)""").findAll(line)
+            val found = CODE_HIGHLIGHT_TOKEN_REGEX.findAll(line)
             for (m in found) {
                 val tok = m.value
                 when {
@@ -3520,14 +3608,14 @@ private fun highlightCodeAnnotated(code: String, tokens: AioVisualTokens): Annot
 fun cleanMarkdownForSpeech(markdown: String): String {
     if (markdown.isBlank()) return ""
     var cleaned = markdown.replace("\r\n", "\n")
-    cleaned = Regex("""```[\s\S]*?(?:```|$)""").replace(cleaned, " I put the code in the chat. ")
-    cleaned = Regex("""\[\[(?:DUSK_FILE|AIO_ATTACH):[^\]]*]]""").replace(cleaned, "")
-    cleaned = Regex("""!\[[^\]]*]\([^)]*\)""").replace(cleaned, "")
-    cleaned = Regex("""\[([^\]]+)]\(([^)]+)\)""").replace(cleaned) { m -> m.groupValues[1] }
-    cleaned = Regex("""https?://\S+""").replace(cleaned, "")
-    cleaned = Regex("""<[^>]+>""").replace(cleaned, " ")
-    cleaned = Regex("""(?m)^\s{0,3}#{1,6}\s*""").replace(cleaned, "")
-    cleaned = Regex("""(?m)^\s*(?:---|\*\*\*|___)\s*$""").replace(cleaned, " ")
+    cleaned = SPEECH_FENCE_REGEX.replace(cleaned, " I put the code in the chat. ")
+    cleaned = SPEECH_MARKER_REGEX.replace(cleaned, "")
+    cleaned = SPEECH_IMAGE_REGEX.replace(cleaned, "")
+    cleaned = SPEECH_LINK_REGEX.replace(cleaned) { m -> m.groupValues[1] }
+    cleaned = SPEECH_URL_REGEX.replace(cleaned, "")
+    cleaned = SPEECH_HTML_TAG_REGEX.replace(cleaned, " ")
+    cleaned = SPEECH_HEADING_REGEX.replace(cleaned, "")
+    cleaned = SPEECH_HR_REGEX.replace(cleaned, " ")
     cleaned = cleaned.replace("`", "")
         .replace("**", "")
         .replace("__", "")
@@ -3545,7 +3633,7 @@ fun cleanMarkdownForSpeech(markdown: String): String {
         i += charCount
     }
     return noEmoji.toString()
-        .replace(Regex("""\s+"""), " ")
+        .replace(SPEECH_WS_REGEX, " ")
         .trim()
 }
 

@@ -94,6 +94,17 @@ data class AiWorkerTurnRequest(
             runCatching { requestFile(context, taskId).delete() }
         }
 
+        fun listDisk(context: Context): List<AiWorkerTurnRequest> {
+            val dir = File(context.applicationContext.filesDir, REQUEST_DIR)
+            if (!dir.exists()) return emptyList()
+            val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+                ?.sortedBy { it.lastModified() }
+                ?: return emptyList()
+            return files.mapNotNull { f ->
+                runCatching { fromJson(f.readText(Charsets.UTF_8)) }.getOrNull()
+            }
+        }
+
         fun fromJson(raw: String): AiWorkerTurnRequest? = runCatching {
             val obj = JSONObject(raw)
             val modelObj = obj.optJSONObject("model")

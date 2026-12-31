@@ -302,6 +302,131 @@ class GeminiProtocolTests {
         assertTrue(assistantTurn.mediaItems.first().url.contains("/gg/poster_hist.png"))
     }
 
+    @Test
+    fun framedStreamParser_error15TrailerIsNonFatalAndKeepsLateMusicTrackAndLiveStatus() {
+        val parser = FramedStreamParser()
+        val thinkingFrame = """[null,["c_neo1","r_neo1"],null,null,[["rc_01",["Generating music http://googleusercontent.com/music_generation_content/0"],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[["**Composing neo-soul chords**\nLayering Rhodes keys."]]]]]"""
+        val error15Trailer = """[["e",15,null,null,123]]"""
+        val finalTrackFrame = """[null,["c_neo1","r_neo1"],null,null,[["rc_01",["Generated a late-night neo-soul track — it's ready to play right here in the chat."],null,null,null,null,null,null,null,null,null,null,[null,{"url":"https://lh3.googleusercontent.com/rd-gg-dl/neo_soul_track","title":"Late-Night Neo-Soul Track","mimeType":"audio/mpeg"}]]]]"""
+
+        val wire = ")]}'\n" + wrapWrb(thinkingFrame) + "\n" + error15Trailer + "\n" + wrapWrb(finalTrackFrame) + "\n"
+        val items = parser.feedChunk(wire) + parser.finish()
+
+        assertTrue("error 15 must NOT emit a fatal ProtocolError", items.none { it is ParsedStreamItem.ProtocolError })
+        assertTrue("error 15 must set sawNonFatalTrailerWarning", parser.sawNonFatalTrailerWarning())
+        val statuses = items.filterIsInstance<ParsedStreamItem.StatusUpdate>().map { it.label }
+        assertTrue("Expected live music composing status, got $statuses", statuses.any { it.contains("Composing track", ignoreCase = true) })
+        assertTrue("Expected live sync status on error 15, got $statuses", statuses.any { it.contains("Syncing final result", ignoreCase = true) })
+        val track = parser.currentMedia().firstOrNull()
+        assertNotNull("Late music track after error 15 must be preserved", track)
+        assertEquals(GeminiMediaKind.MUSIC, track?.kind)
+        assertEquals("audio/mpeg", track?.mimeType)
+    }
+
+    @Test
+    fun usagePageParser_classifiesGgAudioWithMimeAsMusicNotImage() {
+        val historyBatchInner = """[[[["c_aud1","r_a1"],null,[["Make a neo-soul track"]],[[["rc_a1",["Ready to play."],null,null,null,null,null,null,null,null,null,null,[null,{"url":"https://lh3.googleusercontent.com/gg/track_99","title":"Midnight Groove Track","mimeType":"audio/mpeg"}]]]]]]]"""
+        val wire = ")]}'\n" + "[[\"wrb.fr\",\"hNvQHb\",\"" + historyBatchInner.replace("\\", "\\\\").replace("\"", "\\\"") + "\"]]\n"
+        val turns = UsagePageParser.parseChatHistoryBatchResponse(wire)
+        val assistant = turns.firstOrNull { !it.isUser }
+        assertNotNull(assistant)
+        assertEquals(1, assistant!!.mediaItems.size)
+        assertEquals(GeminiMediaKind.MUSIC, assistant.mediaItems.first().kind)
+        assertEquals("audio/mpeg", assistant.mediaItems.first().mimeType)
+    }
+
+    @Test
+    fun framedStreamParser_extractsNestedThoughtArraysAndProseWritingStatus() {
+        val parser = FramedStreamParser()
+        val deepThoughtFrame = """[null,["c_deep1","r_deep1"],null,null,[["rc_01",null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[[[[null,"**Analyzing layout constraints**\nChecking grid spacing."]]]]]]]"""
+        val openCodeProseFrame = """[null,["c_deep1","r_deep1"],null,null,[["rc_01",["Here is the updated layout:\n```kotlin\nval x = 1"]]]]"""
+        val closedProseFrame = """[null,["c_deep1","r_deep1"],null,null,[["rc_01",["Here is the updated layout:\n```kotlin\nval x = 1\n```\nAll done."]]]]"""
+
+        val wire1 = ")]}'\n" + wrapWrb(deepThoughtFrame) + "\n"
+        val wire2 = wrapWrb(openCodeProseFrame) + "\n"
+        val wire3 = wrapWrb(closedProseFrame) + "\n"
+
+        val items1 = parser.feedChunk(wire1)
+        val items2 = parser.feedChunk(wire2)
+        val items3 = parser.feedChunk(wire3) + parser.finish()
+
+        assertTrue(
+            "Expected nested cand[37] thought text to be extracted, got '${parser.currentThought()}'",
+            parser.currentThought().contains("Analyzing layout constraints")
+        )
+        val statuses1 = items1.filterIsInstance<ParsedStreamItem.StatusUpdate>().map { it.label }
+        assertTrue(
+            "Expected live thinking headline status, got $statuses1",
+            statuses1.any { it.contains("Analyzing layout constraints", ignoreCase = true) }
+        )
+        val statuses2 = items2.filterIsInstance<ParsedStreamItem.StatusUpdate>().map { it.label }
+        assertTrue(
+            "Expected Writing code status while fenced block is open, got $statuses2",
+            statuses2.any { it.contains("Writing code", ignoreCase = true) }
+        )
+        val statuses3 = items3.filterIsInstance<ParsedStreamItem.StatusUpdate>().map { it.label }
+        assertTrue(
+            "Expected Writing response status once fenced block closes, got $statuses3",
+            statuses3.any { it.contains("Writing response", ignoreCase = true) }
+        )
+    }
+
+    @Test
+    fun textSanitizer_normalizesEscapedRelativeAndRedirectedMediaUrls() {
+        assertEquals(
+            "https://lh3.googleusercontent.com/rd-gg-dl/song_1=m140&foo=1",
+            GeminiTextSanitizer.normalizeCandidateMediaUrl(
+                "https:\\/\\/lh3.googleusercontent.com\\/rd-gg-dl\\/song_1\\u003dm140\\u0026foo\\u003d1)."
+            )
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/gg-dl/cover_9",
+            GeminiTextSanitizer.normalizeCandidateMediaUrl("//lh3.googleusercontent.com/gg-dl/cover_9")
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/rd-gg-dl/track_77?mime=audio/mp4",
+            GeminiTextSanitizer.normalizeCandidateMediaUrl("/rd-gg-dl/track_77?mime=audio/mp4&amp;x=1".replace("&amp;x=1", ""))
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/gg/poster_44=s1024",
+            GeminiTextSanitizer.normalizeCandidateMediaUrl(
+                "https://www.google.com/url?q=https%3A%2F%2Flh3.googleusercontent.com%2Fgg%2Fposter_44%3Ds1024&sa=D"
+            )
+        )
+        assertEquals(
+            "https://storage.googleapis.com/media-bucket/clip.mp4",
+            GeminiTextSanitizer.normalizeCandidateMediaUrl("storage.googleapis.com/media-bucket/clip.mp4")
+        )
+    }
+
+    @Test
+    fun framedStreamParser_classifiesSiteRelativeRdGgDlInsideMusicGenerationAsMusic() {
+        val parser = FramedStreamParser()
+        val frame1 = """[null,["c_rel1","r_rel1"],null,null,[["rc_01",["Composing track http://googleusercontent.com/music_generation_content/0"]]]]"""
+        val frame2 = """[null,["c_rel1","r_rel1"],null,null,[["rc_01",["Here is your song [Neo Soul](/rd-gg-dl/neo_song_rel\\u003d1)."]]]]"""
+        val wire = ")]}'\n" + wrapWrb(frame1) + "\n" + wrapWrb(frame2) + "\n"
+        val items = parser.feedChunk(wire) + parser.finish()
+        val media = (items.filterIsInstance<ParsedStreamItem.MediaFound>().map { it.item } + parser.currentMedia())
+            .distinctBy { it.url }
+
+        val track = media.firstOrNull { it.url == "https://lh3.googleusercontent.com/rd-gg-dl/neo_song_rel=1" }
+        assertNotNull("Expected normalized https://lh3.googleusercontent.com/rd-gg-dl/neo_song_rel=1, got $media", track)
+        assertEquals(GeminiMediaKind.MUSIC, track?.kind)
+    }
+
+    @Test
+    fun usagePageParser_normalizesRedirectedAndRelativeHistoryMediaLinks() {
+        val historyBatchInner = """[[[["c_hist_rel","r_hr1"],null,[["Make a chill beat"]],[[["rc_hr1",["Done. http://googleusercontent.com/audio_generation_content/0"],null,null,null,null,null,null,null,null,null,null,[null,{"url":"https://www.google.com/url?q=%2Frd-gg-dl%2Fbeat_hist_88&sa=D","title":"Chill Beat 88"}]]]]]]]"""
+        val wire = ")]}'\n" + "[[\"wrb.fr\",\"hNvQHb\",\"" + historyBatchInner.replace("\\", "\\\\").replace("\"", "\\\"") + "\"]]\n"
+        val turns = UsagePageParser.parseChatHistoryBatchResponse(wire)
+        val assistant = turns.firstOrNull { !it.isUser }
+        assertNotNull(assistant)
+        assertEquals(1, assistant!!.mediaItems.size)
+        val item = assistant.mediaItems.first()
+        assertEquals("https://lh3.googleusercontent.com/rd-gg-dl/beat_hist_88", item.url)
+        assertEquals(GeminiMediaKind.MUSIC, item.kind)
+    }
+
     private fun wrapWrb(innerJson: String): String {
         val escaped = innerJson.replace("\\", "\\\\").replace("\"", "\\\"")
         return "[[\"wrb.fr\",null,\"$escaped\"]]"

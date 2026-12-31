@@ -409,7 +409,18 @@ class UnifiedGeminiProviderAdapter(
                     is GeminiEvent.Media -> {
                         val playableUrl = localMediaProxy.registerPlayableUrl(activeAcct.id, event.item)
                         val proxiedItem = event.item.copy(url = playableUrl)
-                        mediaItems.add(proxiedItem)
+                        if (mediaItems.none { it.id == proxiedItem.id && it.url == proxiedItem.url }) {
+                            mediaItems.add(proxiedItem)
+                        }
+                        val readyLabel = when (proxiedItem.kind) {
+                            GeminiMediaKind.MUSIC -> "Track ready"
+                            GeminiMediaKind.PODCAST -> "Podcast ready"
+                            GeminiMediaKind.VOICEOVER -> "Voiceover ready"
+                            GeminiMediaKind.AUDIO -> "Audio ready"
+                            GeminiMediaKind.VIDEO -> "Video ready"
+                            GeminiMediaKind.IMAGE -> "Image ready"
+                        }
+                        send(NormalizedStreamEvent.Status(phase = "MEDIA", message = readyLabel))
                     }
                     is GeminiEvent.ConversationUpdated -> {
                         finalHandle = event.handle
@@ -440,6 +451,14 @@ class UnifiedGeminiProviderAdapter(
                             )
                         }
                         val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                        // Merge any late/history-recovered media items included on Done
+                        event.media.forEach { item ->
+                            val alreadyPresent = mediaItems.any { it.id == item.id }
+                            if (!alreadyPresent) {
+                                val playableUrl = localMediaProxy.registerPlayableUrl(activeAcct.id, item)
+                                mediaItems.add(item.copy(url = playableUrl))
+                            }
+                        }
                         val baseText = GeminiTextSanitizer.sanitizeFinalText(
                             event.finalText.ifBlank { accumulatedText.toString() }
                         )

@@ -66,6 +66,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import android.widget.Toast
 import com.example.ai.ProgressiveContextReader
 import com.example.engine.ChatAttachmentLoader
+import com.example.ui.components.JumpingDotsIndicator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
@@ -1111,13 +1112,26 @@ fun ChatScreen(
             LaunchedEffect(messages.size, offloadTasks.size) {
                 val total = listState.layoutInfo.totalItemsCount
                 if ((messages.isNotEmpty() || offloadTasks.isNotEmpty()) && total > 0 && isNearBottom) {
-                    listState.animateScrollToItem((total - 1).coerceAtLeast(0), Int.MAX_VALUE / 2)
+                    val targetIdx = (total - 1).coerceAtLeast(0)
+                    val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()
+                    val offset = lastVisible?.size?.coerceAtLeast(0) ?: 0
+                    listState.animateScrollToItem(targetIdx, offset)
                 }
             }
-            LaunchedEffect(streamingContent.length / 48) {
-                val total = listState.layoutInfo.totalItemsCount
+            LaunchedEffect(streamingContent.length / 120, streamingSegments.size) {
+                val info = listState.layoutInfo
+                val total = info.totalItemsCount
                 if (isGenerating && total > 0 && isNearBottom) {
-                    listState.scrollToItem((total - 1).coerceAtLeast(0), Int.MAX_VALUE / 2)
+                    val lastIdx = (total - 1).coerceAtLeast(0)
+                    val lastItem = info.visibleItemsInfo.lastOrNull { it.index == lastIdx }
+                    if (lastItem == null) {
+                        listState.scrollToItem(lastIdx)
+                    } else {
+                        val overflowPx = (lastItem.offset + lastItem.size) - info.viewportEndOffset
+                        if (overflowPx > 6) {
+                            listState.dispatchRawDelta(overflowPx.toFloat())
+                        }
+                    }
                 }
             }
 
@@ -1536,32 +1550,37 @@ fun ChatScreen(
                                 val mediaItems = remember(msg.citationsJson) {
                                     com.example.ui.components.parseMediaItemsJson(msg.citationsJson)
                                 }
-                                val mediaUrlsSet = remember(mediaItems) {
-                                    mediaItems.mapTo(HashSet()) { it.url }
+                                val mediaMatchKeys = remember(mediaItems) {
+                                    buildSet {
+                                        mediaItems.forEach { item ->
+                                            add(item.url)
+                                            if (item.id.isNotBlank()) add(item.id)
+                                            val tok = item.url.substringAfter("/stream/", "").substringBefore('?').substringBefore('#')
+                                            if (tok.isNotBlank()) add(tok)
+                                        }
+                                    }
                                 }
-                                val dedupedDisplayContent = remember(displayContent, mediaUrlsSet) {
-                                    if (mediaUrlsSet.isEmpty()) displayContent
+                                val dedupedDisplayContent = remember(displayContent, mediaMatchKeys) {
+                                    if (mediaMatchKeys.isEmpty()) displayContent
                                     else {
                                         val lines = displayContent.lines().filterNot { line ->
                                             val t = line.trim()
-                                            t.isNotEmpty() && mediaUrlsSet.any { u ->
-                                                t.contains("($u)") && (t.startsWith("![") || t.startsWith("[Music:") ||
-                                                    t.startsWith("[Audio:") || t.startsWith("[Podcast:") || t.startsWith("[Video:"))
-                                            }
+                                            t.isNotEmpty() && (t.startsWith("![") || t.startsWith("[Music:") ||
+                                                t.startsWith("[Audio:") || t.startsWith("[Podcast:") || t.startsWith("[Video:")) &&
+                                                mediaMatchKeys.any { key -> t.contains(key) }
                                         }
                                         lines.joinToString("\n").replace(Regex("""\n{3,}"""), "\n\n").trim()
                                     }
                                 }
-                                val dedupedSavedSegments = remember(savedSegments, mediaUrlsSet) {
-                                    if (mediaUrlsSet.isEmpty()) savedSegments
+                                val dedupedSavedSegments = remember(savedSegments, mediaMatchKeys) {
+                                    if (mediaMatchKeys.isEmpty()) savedSegments
                                     else savedSegments.mapNotNull { seg ->
                                         if (seg is TurnSegment.Prose) {
                                             val cleaned = seg.text.lines().filterNot { line ->
                                                 val t = line.trim()
-                                                t.isNotEmpty() && mediaUrlsSet.any { u ->
-                                                    t.contains("($u)") && (t.startsWith("![") || t.startsWith("[Music:") ||
-                                                        t.startsWith("[Audio:") || t.startsWith("[Podcast:") || t.startsWith("[Video:"))
-                                                }
+                                                t.isNotEmpty() && (t.startsWith("![") || t.startsWith("[Music:") ||
+                                                    t.startsWith("[Audio:") || t.startsWith("[Podcast:") || t.startsWith("[Video:")) &&
+                                                    mediaMatchKeys.any { key -> t.contains(key) }
                                             }.joinToString("\n").replace(Regex("""\n{3,}"""), "\n\n").trim()
                                             if (cleaned.isBlank()) null else seg.copy(text = cleaned)
                                         } else seg
@@ -1846,6 +1865,42 @@ fun ChatScreen(
                                         onTogglePlayAudio = onTogglePlayAudio,
                                         onSeekAudio = onSeekAudio
                                     )
+                                    val hasActiveInlineActivity = (streamingSegments.lastOrNull() as? TurnSegment.Activity)?.isActive == true
+                                    val normalizedStatusLabel = activeToolStatus?.trim().orEmpty().let { raw ->
+                                        when {
+                                            raw.equals("Gemini is generating…", ignoreCase = true) -> "Thinking…"
+                                            raw.equals("Waiting for Gemini…", ignoreCase = true) -> "Connecting…"
+                                            else -> com.example.engine.ToolActivityFormatter.humanizeStepLabel(raw)
+                                        }
+                                    }
+                                    val displayLiveStatus = normalizedStatusLabel.ifBlank {
+                                        if (streamingContent.isNotBlank()) "Writing response…" else "Thinking…"
+                                    }
+                                    val showInlineLiveStatus = !isImageGenTool &&
+                                        (!hasActiveInlineActivity || !displayLiveStatus.equals((streamingSegments.lastOrNull() as? TurnSegment.Activity)?.label, ignoreCase = true))
+                                    if (showInlineLiveStatus) {
+                                        Row(
+                                            modifier = Modifier
+                                                .padding(top = 6.dp, bottom = 2.dp)
+                                                .testTag("streaming_live_status_row"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            JumpingDotsIndicator(
+                                                color = MaterialTheme.colorScheme.primary,
+                                                dotSize = 4.dp,
+                                                spacing = 3.dp,
+                                                bounceHeightPx = 6f
+                                            )
+                                            Text(
+                                                text = displayLiveStatus,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                     if (isImageGenTool) {
                                         DotMatrixDraftCard(
                                             progressPercent = 54,

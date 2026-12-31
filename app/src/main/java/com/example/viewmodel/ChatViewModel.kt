@@ -451,12 +451,28 @@ class ChatViewModel(
     }
 
     fun refreshRecoverableJournal(convId: String) {
-        workerObserverJob?.cancel()
-        workerObserverJob = viewModelScope.launch(Dispatchers.IO) {
+        val hasActiveObserver = workerObserverJob?.isActive == true
+        val existingTaskId = currentTurnTaskId
+        viewModelScope.launch(Dispatchers.IO) {
             val workerTask = container.aiWorkerCoordinator.findRecoverableTurn(convId)
             if (workerTask != null) {
                 if (workerTask.isOngoing()) {
-                    attachToWorkerTaskInternal(workerTask)
+                    if (container.aiWorkerCoordinator.isHeartbeatStale(workerTask)) {
+                        withContext(Dispatchers.Main) {
+                            clearLiveStreamingUi()
+                        }
+                        _recoverableJournal.value = container.requestJournalStore.listRecoverableForConversation(convId).firstOrNull()
+                        return@launch
+                    }
+                    if (hasActiveObserver && existingTaskId == workerTask.taskId) {
+                        return@launch
+                    }
+                    withContext(Dispatchers.Main) {
+                        workerObserverJob?.cancel()
+                        workerObserverJob = viewModelScope.launch(Dispatchers.IO) {
+                            attachToWorkerTaskInternal(workerTask)
+                        }
+                    }
                     return@launch
                 } else if (workerTask.status == AiWorkerTaskStatus.FAILED && !workerTask.errorConsumed) {
                     withContext(Dispatchers.Main) {
@@ -483,11 +499,15 @@ class ChatViewModel(
             } else {
                 container.aiWorkerCoordinator.observeTask(taskId).collect { snap ->
                     if (snap != null) {
-                        withContext(Dispatchers.Main) {
-                            syncUiFromWorkerSnapshot(snap, promptForPause)
-                        }
-                        if (!snap.isOngoing()) {
+                        if (snap.isOngoing()) {
+                            withContext(Dispatchers.Main) {
+                                syncUiFromWorkerSnapshot(snap, promptForPause)
+                            }
+                        } else {
                             onWorkerTurnFinished(snap)
+                            withContext(Dispatchers.Main) {
+                                applyWorkerTerminalState(snap, promptForPause)
+                            }
                         }
                     } else {
                         withContext(Dispatchers.Main) {
@@ -506,15 +526,28 @@ class ChatViewModel(
         withContext(Dispatchers.Main) {
             currentTurnTaskId = initialSnapshot.taskId
             _isGenerating.value = true
-            syncUiFromWorkerSnapshot(initialSnapshot, promptForPause)
+            if (initialSnapshot.isOngoing()) {
+                syncUiFromWorkerSnapshot(initialSnapshot, promptForPause)
+            }
+        }
+        if (!initialSnapshot.isOngoing()) {
+            onWorkerTurnFinished(initialSnapshot)
+            withContext(Dispatchers.Main) {
+                applyWorkerTerminalState(initialSnapshot, promptForPause)
+            }
+            return
         }
         container.aiWorkerCoordinator.observeTask(initialSnapshot.taskId).collect { snap ->
             if (snap != null) {
-                withContext(Dispatchers.Main) {
-                    syncUiFromWorkerSnapshot(snap, promptForPause)
-                }
-                if (!snap.isOngoing()) {
+                if (snap.isOngoing()) {
+                    withContext(Dispatchers.Main) {
+                        syncUiFromWorkerSnapshot(snap, promptForPause)
+                    }
+                } else {
                     onWorkerTurnFinished(snap)
+                    withContext(Dispatchers.Main) {
+                        applyWorkerTerminalState(snap, promptForPause)
+                    }
                 }
             } else {
                 withContext(Dispatchers.Main) {
@@ -541,7 +574,27 @@ class ChatViewModel(
                 _compactionNotice.value = snap.noticeMessage
             }
             if (snap.segmentsJson.isNotBlank()) {
-                _streamingSegments.value = com.example.engine.TurnTimelineCodec.extractFromTrace(snap.segmentsJson)
+                val decoded = com.example.engine.TurnTimelineCodec.extractFromTrace(snap.segmentsJson).map { seg ->
+                    if (seg is com.example.engine.TurnSegment.Activity &&
+                        seg.steps.any { it.status == "active" }
+                    ) {
+                        seg.copy(isActive = true)
+                    } else {
+                        seg
+                    }
+                }
+                _streamingSegments.value = if (snap.streamedText.isNotBlank() &&
+                    decoded.lastOrNull() !is com.example.engine.TurnSegment.Prose
+                ) {
+                    decoded + com.example.engine.TurnSegment.Prose(
+                        id = "live_prose",
+                        text = snap.streamedText
+                    )
+                } else {
+                    decoded
+                }
+            } else if (_streamingSegments.value.isNotEmpty()) {
+                _streamingSegments.value = emptyList()
             }
             if (snap.todosJson.isNotBlank()) {
                 val todos = com.example.engine.AutoTodoParser.extractFromTrace(snap.todosJson)
@@ -633,7 +686,20 @@ class ChatViewModel(
             container.aiWorkerCoordinator.markErrorConsumed(snap.taskId)
         }
         if (snap.status == AiWorkerTaskStatus.COMPLETED && snap.conversationId.isNotBlank()) {
-            val msgs = runCatching { container.database.messageDao().listByConversation(snap.conversationId) }.getOrDefault(emptyList())
+            var msgs: List<MessageEntity> = emptyList()
+            for (attempt in 0 until 10) {
+                msgs = runCatching { container.database.messageDao().listByConversation(snap.conversationId) }
+                    .getOrDefault(emptyList())
+                val hasNewAssistant = msgs.any {
+                    it.role == "assistant" && it.createdAtMillis >= (snap.startedAtMillis - 1_000L)
+                }
+                if (hasNewAssistant) {
+                    // Brief yield so Room's InvalidationTracker delivers the row to the UI Flow before clearing streaming UI.
+                    kotlinx.coroutines.delay(60L)
+                    break
+                }
+                kotlinx.coroutines.delay(120L)
+            }
             val lastAssistant = msgs.lastOrNull { it.role == "assistant" }
             if (lastAssistant != null) {
                 val hasPlanBlock = com.example.ai.PromptInjectionBuilder.extractAioPlanBlock(lastAssistant.content) != null
@@ -1211,37 +1277,49 @@ class ChatViewModel(
     }
 
     fun selectConversation(conversation: ConversationEntity) {
-        workerObserverJob?.cancel()
-        clearLiveStreamingUi()
+        val sameConvWithActiveObserver =
+            conversation.id == _activeConversationId.value &&
+                workerObserverJob?.isActive == true &&
+                currentTurnTaskId != null
+        if (!sameConvWithActiveObserver) {
+            workerObserverJob?.cancel()
+            clearLiveStreamingUi()
+            _roadmapState.value = null
+            _activeStepExecution.value = null
+            toolExecutor.autoTodoTracker.clear()
+            planApprovedForNextRun = false
+            _compactionNotice.value = null
+        }
         _activeConversationId.value = conversation.id
         _pendingBoundProjectId.value = null
         if (_pendingPlanProposal.value?.conversationId != conversation.id) {
             _pendingPlanProposal.value = null
         }
-        _roadmapState.value = null
-        _activeStepExecution.value = null
-        toolExecutor.autoTodoTracker.clear()
-        planApprovedForNextRun = false
         _chatError.value = null
-        _compactionNotice.value = null
         refreshRecoverableJournal(conversation.id)
     }
 
     fun openConversationById(id: String) {
         if (id.isBlank()) return
-        workerObserverJob?.cancel()
-        clearLiveStreamingUi()
+        val sameConvWithActiveObserver =
+            id == _activeConversationId.value &&
+                workerObserverJob?.isActive == true &&
+                currentTurnTaskId != null
+        if (!sameConvWithActiveObserver) {
+            workerObserverJob?.cancel()
+            clearLiveStreamingUi()
+            _roadmapState.value = null
+            _activeStepExecution.value = null
+            toolExecutor.autoTodoTracker.clear()
+            planApprovedForNextRun = false
+            _compactionNotice.value = null
+        }
         _activeConversationId.value = id
         _pendingBoundProjectId.value = null
         if (_pendingPlanProposal.value?.conversationId != id) {
             _pendingPlanProposal.value = null
         }
-        _roadmapState.value = null
-        _activeStepExecution.value = null
-        toolExecutor.autoTodoTracker.clear()
-        planApprovedForNextRun = false
         _chatError.value = null
-        _compactionNotice.value = null
         refreshRecoverableJournal(id)
     }
 

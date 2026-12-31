@@ -23,6 +23,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -32,11 +33,15 @@ import kotlin.coroutines.resume
 data class AudioPlaybackState(
     val filePath: String? = null,
     val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
     val positionMs: Int = 0,
     val durationMs: Int = 0
 )
 
-class AudioMediaHelper(context: Context) {
+class AudioMediaHelper(
+    context: Context,
+    private val localMediaProxyProvider: () -> com.example.gemini.android.LocalMediaStreamingProxy? = { null }
+) {
 
     private val appContext = context.applicationContext
     private val recordingFlag = AtomicBoolean(false)
@@ -106,22 +111,67 @@ class AudioMediaHelper(context: Context) {
 
     suspend fun playAudioSource(source: String): Result<Unit> = withContext(Dispatchers.Main) {
         try {
-            val cleanSource = source.trim()
-            val isHttpUrl = cleanSource.startsWith("http://", ignoreCase = true) ||
-                cleanSource.startsWith("https://", ignoreCase = true)
-            if (!isHttpUrl) {
-                val f = File(cleanSource)
-                if (!f.exists()) {
+            val cleanSource = com.example.gemini.protocol.GeminiTextSanitizer.normalizeCandidateMediaUrl(source)
+            val isRemoteOrProxy = cleanSource.startsWith("http://", ignoreCase = true) ||
+                cleanSource.startsWith("https://", ignoreCase = true) ||
+                cleanSource.startsWith("aio-media-ref://", ignoreCase = true) ||
+                cleanSource.startsWith("data:", ignoreCase = true)
+
+            stopPlaybackInternal()
+            _playingFilePath.value = cleanSource
+
+            val resolvedLocalFile: File? = if (isRemoteOrProxy) {
+                _playbackState.value = AudioPlaybackState(
+                    filePath = cleanSource,
+                    isPlaying = false,
+                    isBuffering = true
+                )
+                val proxy = localMediaProxyProvider()
+                if (proxy != null) {
+                    val item = com.example.gemini.protocol.GeminiMediaItem(
+                        id = "audio_${cleanSource.hashCode().toUInt()}",
+                        kind = com.example.gemini.protocol.GeminiMediaKind.AUDIO,
+                        url = cleanSource,
+                        mimeType = "audio/mpeg",
+                        title = "Gemini Audio"
+                    )
+                    val cachedRes = withContext(Dispatchers.IO) {
+                        proxy.ensureMediaCached("", item)
+                    }
+                    cachedRes.getOrElse { err ->
+                        _playingFilePath.value = null
+                        _playbackState.value = AudioPlaybackState()
+                        return@withContext Result.failure(err)
+                    }
+                } else {
+                    null
+                }
+            } else {
+                val path = when {
+                    cleanSource.startsWith("aio-audio://") -> cleanSource.removePrefix("aio-audio://")
+                    cleanSource.startsWith("file://") -> android.net.Uri.parse(cleanSource).path.orEmpty()
+                    else -> cleanSource
+                }
+                val f = File(path)
+                if (!f.exists() || f.length() <= 0L) {
+                    _playingFilePath.value = null
+                    _playbackState.value = AudioPlaybackState()
                     return@withContext Result.failure(IllegalStateException("Audio file not found: $cleanSource"))
                 }
+                f
             }
-            stopPlaybackInternal()
+
+            // If a newer source was selected while buffering, bail cleanly
+            if (_playingFilePath.value != cleanSource) {
+                return@withContext Result.success(Unit)
+            }
+
             val player = MediaPlayer()
             mediaPlayer = player
-            _playingFilePath.value = cleanSource
             val isMusic = cleanSource.contains("music", ignoreCase = true) ||
                 cleanSource.contains("song", ignoreCase = true) ||
                 cleanSource.contains("synth", ignoreCase = true) ||
+                cleanSource.contains("lyria", ignoreCase = true) ||
                 cleanSource.endsWith(".mp3", ignoreCase = true) ||
                 cleanSource.endsWith(".wav", ignoreCase = true)
             val attrs = AudioAttributes.Builder()
@@ -129,7 +179,17 @@ class AudioMediaHelper(context: Context) {
                 .setContentType(if (isMusic) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
             player.setAudioAttributes(attrs)
-            player.setDataSource(cleanSource)
+            if (resolvedLocalFile != null) {
+                runCatching {
+                    player.setDataSource(resolvedLocalFile.absolutePath)
+                }.getOrElse {
+                    FileInputStream(resolvedLocalFile).use { fis ->
+                        player.setDataSource(fis.fd)
+                    }
+                }
+            } else {
+                player.setDataSource(cleanSource)
+            }
             player.setOnCompletionListener { mp ->
                 runCatching { mp.release() }
                 if (mediaPlayer === mp) {
@@ -147,7 +207,7 @@ class AudioMediaHelper(context: Context) {
                 }
                 true
             }
-            if (isHttpUrl) {
+            if (resolvedLocalFile == null) {
                 player.setOnPreparedListener { mp ->
                     if (mediaPlayer === mp) {
                         mp.start()

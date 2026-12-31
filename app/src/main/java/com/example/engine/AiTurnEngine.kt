@@ -215,8 +215,15 @@ class AiTurnEngine(
         }
     }
 
+    @Volatile
+    private var lastStreamPushMs: Long = 0L
+
     private fun pushStreamSnapshot(callbacks: AiTurnCallbacks) {
-        val segmentsJson = TurnTimelineCodec.encodeTraceMarker(turnTimelineBuilder.snapshot())
+        lastStreamPushMs = System.currentTimeMillis()
+        val segmentsJson = TurnTimelineCodec.encodeTraceMarker(
+            turnTimelineBuilder.snapshot(),
+            omitTrailingProse = true
+        )
         val todosJson = AutoTodoParser.encodeTraceMarker(toolExecutor.autoTodoTracker.items.value)
         callbacks.onStreamUpdate(
             streamedText = lastStreamedText,
@@ -224,6 +231,19 @@ class AiTurnEngine(
             segmentsJson = segmentsJson,
             todosJson = todosJson
         )
+    }
+
+    private fun pushStreamSnapshotThrottled(callbacks: AiTurnCallbacks) {
+        val now = System.currentTimeMillis()
+        val textLen = lastStreamedText.length
+        val minIntervalMs = when {
+            textLen > 20_000 -> 160L
+            textLen > 6_000 -> 95L
+            else -> 50L
+        }
+        if (lastStreamPushMs == 0L || now - lastStreamPushMs >= minIntervalMs) {
+            pushStreamSnapshot(callbacks)
+        }
     }
 
     private suspend fun resolveAttachmentsForTurn(request: AiWorkerTurnRequest): List<ChatAttachment> {
@@ -1666,18 +1686,26 @@ class AiTurnEngine(
                                         }
                                         if (streamToUi) {
                                             val rawSoFar = passContent.toString()
-                                            val sanitized = AioToolRegistry.StreamSanitizer.sanitizeForDisplay(rawSoFar)
+                                            val hasMarkup = rawSoFar.indexOf('<') >= 0 ||
+                                                rawSoFar.indexOf("```") >= 0 ||
+                                                rawSoFar.indexOf("[[") >= 0 ||
+                                                rawSoFar.indexOf("\"tool_name\"") >= 0
+                                            val sanitized = if (hasMarkup) {
+                                                AioToolRegistry.StreamSanitizer.sanitizeForDisplay(rawSoFar)
+                                            } else rawSoFar
                                             lastStreamedText = sanitized
                                             if (sanitized.isNotBlank() && !sanitized.trimStart().startsWith("<tool_call")) {
                                                 turnTimelineBuilder.updateStreamingProse(sanitized)
                                             }
-                                            val hint = AioToolRegistry.StreamSanitizer.detectStreamingActivityHint(rawSoFar)
-                                            if (hint != null) callbacks.onStatus(hint)
-                                            if (passReason.isEmpty()) {
-                                                val leaked = AioToolRegistry.StreamSanitizer.extractLeakedThinking(rawSoFar)
-                                                if (leaked.isNotBlank()) lastReasoningText = leaked
+                                            if (hasMarkup) {
+                                                val hint = AioToolRegistry.StreamSanitizer.detectStreamingActivityHint(rawSoFar)
+                                                if (hint != null) callbacks.onStatus(hint)
+                                                if (passReason.isEmpty()) {
+                                                    val leaked = AioToolRegistry.StreamSanitizer.extractLeakedThinking(rawSoFar)
+                                                    if (leaked.isNotBlank()) lastReasoningText = leaked
+                                                }
                                             }
-                                            pushStreamSnapshot(callbacks)
+                                            pushStreamSnapshotThrottled(callbacks)
                                         }
                                     }
                                     if (event.reasoningDelta.isNotEmpty()) {
@@ -1686,7 +1714,7 @@ class AiTurnEngine(
                                             reasoningAcc.append(event.reasoningDelta)
                                             lastReasoningText = reasoningAcc.toString()
                                             turnTimelineBuilder.recordThinking(passReason.toString())
-                                            pushStreamSnapshot(callbacks)
+                                            pushStreamSnapshotThrottled(callbacks)
                                         }
                                     }
                                 }
