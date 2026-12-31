@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.example.core.AioContainer
 import com.example.core.security.configureAppCheck
 import com.example.ui.AioAppShell
@@ -16,7 +17,7 @@ import com.example.viewmodel.ChatViewModel
 import com.example.viewmodel.CreativeViewModel
 import com.example.viewmodel.MainWorkspaceViewModel
 import com.example.viewmodel.StudiosViewModel
-import com.example.voice.FloatingVoiceOverlayService
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -99,13 +100,17 @@ class MainActivity : ComponentActivity() {
         chatViewModel.onAppResumeSync()
     }
 
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch {
+            appContainer.preferencesStore.syncPendingWorkerUpdates()
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         com.example.gemini.android.GeminiForegroundTurnService.isAppInForeground = false
         appContainer.voiceSessionCoordinator.setAppForeground(false)
-        appContainer.voiceSessionCoordinator.syncOverlayService(
-            mainViewModel.preferences.value.systemOverlayEnabled
-        )
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -120,7 +125,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleVoiceLaunchIntent(launchIntent: Intent?) {
-        if (launchIntent?.getBooleanExtra(FloatingVoiceOverlayService.EXTRA_EXPAND_VOICE, false) == true) {
+        if (launchIntent?.getBooleanExtra("extra_expand_voice", false) == true) {
             appContainer.voiceSessionCoordinator.requestExpandFromSystem()
         }
     }

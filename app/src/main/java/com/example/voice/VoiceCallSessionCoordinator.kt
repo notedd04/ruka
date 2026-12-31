@@ -1,9 +1,6 @@
 package com.example.voice
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -206,25 +203,10 @@ class VoiceCallSessionCoordinator(context: Context) {
         _expandRequests.tryEmit(Unit)
     }
 
-    fun canDrawSystemOverlay(): Boolean {
-        return Settings.canDrawOverlays(appContext)
-    }
+    fun canDrawSystemOverlay(): Boolean = false
 
-    fun buildOverlayPermissionIntent(): Intent {
-        return Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:${appContext.packageName}")
-        ).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-    }
-
-    fun syncOverlayService(overlayAllowedByPref: Boolean) {
-        val current = _state.value
-        if (current.isOpen && (current.isCallRunning || current.isMinimized) && overlayAllowedByPref) {
-            FloatingVoiceOverlayService.startOrUpdate(appContext)
-        } else if (!current.isOpen) {
-            FloatingVoiceOverlayService.stop(appContext)
-        }
+    fun syncOverlayService(@Suppress("UNUSED_PARAMETER") overlayAllowedByPref: Boolean) {
+        // System-wide TYPE_APPLICATION_OVERLAY bubble retired for Play policy compliance;
+        // FloatingCallTray provides all minimized call controls cleanly in-app.
     }
 }

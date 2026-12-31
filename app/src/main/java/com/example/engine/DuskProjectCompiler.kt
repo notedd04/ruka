@@ -147,9 +147,10 @@ object DuskProjectCompiler {
     fun compileAndCheck(
         projectId: String,
         files: Map<String, String>,
-        isExplicitUserRetry: Boolean = false
+        isExplicitUserRetry: Boolean = false,
+        readOnly: Boolean = false
     ): DuskCompileReport {
-        ensureStateLoaded()
+        if (!readOnly) ensureStateLoaded()
         val start = System.currentTimeMillis()
         val codeFiles = files.filterKeys { path ->
             val lower = path.replace('\\', '/').lowercase()
@@ -164,7 +165,7 @@ object DuskProjectCompiler {
         }
 
         val canonicalHash = computeProjectHash(codeFiles)
-        if (!isExplicitUserRetry) {
+        if (!readOnly && !isExplicitUserRetry) {
             val prevHash = lastFailedHashByProject[projectId]
             val prevRetries = retryCountByProject[projectId] ?: 0
             if (prevHash != null && prevHash == canonicalHash && prevRetries >= 1) {
@@ -330,18 +331,20 @@ object DuskProjectCompiler {
 
         val errors = findings.filter { it.severity == FindingSeverity.ERROR }
         val passed = errors.isEmpty()
-        synchronized(this) {
-            if (passed) {
-                lastFailedHashByProject.remove(projectId)
-                retryCountByProject.remove(projectId)
-            } else {
-                val prevHash = lastFailedHashByProject[projectId]
-                lastFailedHashByProject[projectId] = canonicalHash
-                retryCountByProject[projectId] = if (prevHash == canonicalHash) {
-                    (retryCountByProject[projectId] ?: 0) + 1
-                } else 1
+        if (!readOnly) {
+            synchronized(this) {
+                if (passed) {
+                    lastFailedHashByProject.remove(projectId)
+                    retryCountByProject.remove(projectId)
+                } else {
+                    val prevHash = lastFailedHashByProject[projectId]
+                    lastFailedHashByProject[projectId] = canonicalHash
+                    retryCountByProject[projectId] = if (prevHash == canonicalHash) {
+                        (retryCountByProject[projectId] ?: 0) + 1
+                    } else 1
+                }
+                persistStateLocked()
             }
-            persistStateLocked()
         }
 
         return DuskCompileReport(

@@ -262,6 +262,7 @@ class AiWorkerProcessService : Service() {
                         completedAtMillis = System.currentTimeMillis()
                     )
                     writeJournalDisk(this, failSnapshot)
+                    scheduleGracefulStop()
                     return START_NOT_STICKY
                 }
                 launchTurnInWorker(request)
@@ -757,7 +758,7 @@ class AiWorkerProcessService : Service() {
     private fun startAsForeground(journal: AiWorkerJournalSnapshot) {
         val notif = buildWorkerNotification(journal)
         val startedFg = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
             } else {
                 startForeground(NOTIFICATION_ID, notif)
@@ -809,7 +810,7 @@ class AiWorkerProcessService : Service() {
             ?: journal.promptSummary.ifBlank { "Executing in isolated workstation engine" }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(detail)
             .setContentIntent(contentPending)

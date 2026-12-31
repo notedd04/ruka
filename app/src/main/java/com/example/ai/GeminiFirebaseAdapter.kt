@@ -269,6 +269,49 @@ class GeminiFirebaseAdapter(
             notes = "Fastest turn-around for interactive voice and lightweight chat."
         ),
         CatalogModel(
+            id = "gemini-2.5-flash",
+            providerId = ProviderId.GEMINI,
+            displayName = "Gemini 2.5 Flash",
+            description = "Stable production multimodal model across Firebase AI Logic and Google AI Studio.",
+            contextLength = 1_000_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(
+                ModelCapability.TEXT,
+                ModelCapability.STREAMING,
+                ModelCapability.VISION,
+                ModelCapability.VIDEO_UNDERSTANDING,
+                ModelCapability.SEARCH_GROUNDING,
+                ModelCapability.TRANSCRIPTION,
+                ModelCapability.CODING,
+                ModelCapability.REASONING,
+                ModelCapability.FAST
+            ),
+            providerBadge = "Firebase AI",
+            notes = "Reliable verified Firebase AI Logic model."
+        ),
+        CatalogModel(
+            id = "gemini-2.5-pro",
+            providerId = ProviderId.GEMINI,
+            displayName = "Gemini 2.5 Pro",
+            description = "High-precision reasoning and coding model for complex projects.",
+            contextLength = 1_000_000,
+            promptPricePerMillion = null,
+            completionPricePerMillion = null,
+            isFree = false,
+            capabilities = setOf(
+                ModelCapability.TEXT,
+                ModelCapability.STREAMING,
+                ModelCapability.REASONING,
+                ModelCapability.CODING,
+                ModelCapability.VISION,
+                ModelCapability.SEARCH_GROUNDING
+            ),
+            providerBadge = "Firebase AI",
+            notes = "Deep reasoning & coding via Firebase AI Logic or Google AI Studio."
+        ),
+        CatalogModel(
             id = "gemini-nano-banana-2.1",
             providerId = ProviderId.GEMINI,
             displayName = "Gemini Nano Banana 2.1",
@@ -698,19 +741,13 @@ class GeminiFirebaseAdapter(
         var cachedTokens = 0
         var outputTokens = 0
 
-        fun resolvedThinkingLevelName(targetId: String): String {
-            if (request.forceDisableReasoning) return "MINIMAL"
-            val lower = targetId.lowercase()
-            val override = request.thinkingLevelOverride?.trim()?.uppercase().orEmpty()
-            return when {
-                lower == "gemini-3.5-flash-lite" -> "MINIMAL"
-                override in setOf("LOW", "MEDIUM", "HIGH") &&
-                    (lower.startsWith("gemini-4") || lower == "gemini-3.8-flash") -> override
-                useHighThinking && (lower.startsWith("gemini-4") || lower == "gemini-3.8-flash") -> "HIGH"
-                lower.startsWith("gemini-4") || lower == "gemini-3.8-flash" -> "LOW"
-                else -> ""
-            }
-        }
+        fun resolvedThinkingLevelName(targetId: String): String =
+            resolveThinkingLevelForModel(
+                modelId = targetId,
+                overrideLevel = request.thinkingLevelOverride,
+                useHighThinking = useHighThinking,
+                forceDisableReasoning = request.forceDisableReasoning
+            )
 
         fun thinkingLevelFor(targetId: String): ThinkingLevel? {
             return when (resolvedThinkingLevelName(targetId)) {
@@ -731,6 +768,7 @@ class GeminiFirebaseAdapter(
                 if (!isGemini4) {
                     request.temperature?.let { temperature = it }
                 }
+                request.maxOutputTokens?.takeIf { it > 0 }?.let { maxOutputTokens = it }
                 if (level != null) {
                     thinkingConfig = thinkingConfig {
                         thinkingLevel = level
@@ -936,8 +974,14 @@ class GeminiFirebaseAdapter(
             }
         }
 
-        val firstChunkTimeoutMs = if (useHighThinking) 90_000L else 45_000L
+        val canFailoverToFlashLite = !modelId.equals(FAST_FALLBACK_MODEL_ID, ignoreCase = true)
+        val primaryFirstChunkTimeoutMs = when {
+            canFailoverToFlashLite && !useHighThinking -> PRIMARY_FAILOVER_TIMEOUT_MS
+            useHighThinking -> 45_000L
+            else -> FALLBACK_FAILOVER_TIMEOUT_MS
+        }
         val idleChunkTimeoutMs = 45_000L
+        var actualModelUsed = modelId
         var firebaseError: Exception? = null
         fun isAppCheck403Failure(e: Exception): Boolean {
             val msg = e.message.orEmpty().lowercase()
@@ -946,20 +990,9 @@ class GeminiFirebaseAdapter(
                 "attestation" in msg ||
                 Regex("\\b403\\b").containsMatchIn(msg)
         }
-        fun isTransientBeforeOutput(e: Exception): Boolean {
-            if (e is StreamIdleTimeoutException || e is RequestTimeoutException || e is ServerException || e is IOException) {
-                return true
-            }
-            val msg = e.message.orEmpty().lowercase()
-            return Regex("\\b(500|502|503|504)\\b").containsMatchIn(msg) ||
-                "timed out" in msg ||
-                "unavailable" in msg ||
-                "connection reset" in msg
-        }
 
         try {
-            // Strict pinned routing: never silently swap to a different model inside the adapter.
-            runFirebaseAttempt(modelId, firstChunkTimeoutMs, idleChunkTimeoutMs)
+            runFirebaseAttempt(modelId, primaryFirstChunkTimeoutMs, idleChunkTimeoutMs)
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             firebaseError = e
@@ -979,7 +1012,7 @@ class GeminiFirebaseAdapter(
                 } ?: false
                 if (tokenRefreshed) {
                     try {
-                        runFirebaseAttempt(modelId, firstChunkTimeoutMs, idleChunkTimeoutMs)
+                        runFirebaseAttempt(modelId, primaryFirstChunkTimeoutMs, idleChunkTimeoutMs)
                         if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
                             firebaseError = null
                         }
@@ -989,18 +1022,62 @@ class GeminiFirebaseAdapter(
                         firebaseError = eRetry
                     }
                 }
-            } else if (noOutputYet && isTransientBeforeOutput(e)) {
-                Log.w(TAG, "Transient failure before first output for $modelId; retrying once after 650ms.")
-                delay(650L)
+            }
+        }
+
+        // Split-timeout transient OR 404 model-unavailable failover (never 400/401/403/cancellation)
+        val initialErr = firebaseError
+        val noOutputYet = accumulated.isEmpty() && capturedToolCalls.isEmpty()
+        val shouldFailover = noOutputYet && initialErr != null &&
+            (isTransientFirebaseFailure(initialErr) || isModelUnavailableOnFirebase(initialErr))
+        if (shouldFailover && initialErr != null) {
+            val isModelMissing = isModelUnavailableOnFirebase(initialErr)
+            val fallbackCandidates = buildList {
+                if (isModelMissing) {
+                    add("gemini-3.8-flash")
+                    add("gemini-2.5-flash")
+                }
+                add(FAST_FALLBACK_MODEL_ID)
+                if (!isModelMissing) {
+                    add("gemini-2.5-flash")
+                }
+            }.distinct().filter { !it.equals(modelId, ignoreCase = true) }
+
+            for (fallbackId in fallbackCandidates) {
+                if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) break
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Failing over from $modelId to $fallbackId (missing=$isModelMissing).")
+                emit(
+                    NormalizedStreamEvent.Status(
+                        phase = "FAILOVER",
+                        message = if (isModelMissing) {
+                            "$modelId unavailable on this backend — switching to $fallbackId…"
+                        } else {
+                            "High demand — switching to $fallbackId…"
+                        }
+                    )
+                )
+                actualModelUsed = fallbackId
                 try {
-                    runFirebaseAttempt(modelId, firstChunkTimeoutMs, idleChunkTimeoutMs)
+                    runFirebaseAttempt(
+                        targetId = fallbackId,
+                        firstChunkTimeoutMs = FALLBACK_FAILOVER_TIMEOUT_MS,
+                        idleChunkTimeoutMs = idleChunkTimeoutMs
+                    )
                     if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
                         firebaseError = null
+                        break
                     }
-                } catch (eRetry: CancellationException) {
-                    throw eRetry
-                } catch (eRetry: Exception) {
-                    firebaseError = eRetry
+                } catch (eFallback: TimeoutCancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    firebaseError = eFallback
+                } catch (eFallback: CancellationException) {
+                    throw eFallback
+                } catch (eFallback: Exception) {
+                    firebaseError = eFallback
+                    if (!isTransientFirebaseFailure(eFallback) && !isModelUnavailableOnFirebase(eFallback)) {
+                        break
+                    }
                 }
             }
         }
@@ -1012,7 +1089,7 @@ class GeminiFirebaseAdapter(
             emit(NormalizedStreamEvent.Delta(textDelta = tailAns, reasoningDelta = tailReason))
         }
 
-        val levelUsed = resolvedThinkingLevelName(modelId)
+        val levelUsed = resolvedThinkingLevelName(actualModelUsed)
         val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
 
         if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
@@ -1026,9 +1103,9 @@ class GeminiFirebaseAdapter(
                     estimatedTokens = (outputTokens + thoughtTokens).takeIf { it > 0 }
                         ?: ((accumulated.length / 4) + thoughtTokens),
                     toolCalls = capturedToolCalls.toList(),
-                    actualModelId = modelId,
+                    actualModelId = actualModelUsed,
                     providerId = ProviderId.GEMINI.id,
-                    routePath = "firebase_ai",
+                    routePath = if (actualModelUsed != modelId) "firebase_ai_failover" else "firebase_ai",
                     thinkingLevelUsed = levelUsed,
                     statusCode = 200,
                     promptTokens = promptTokens,
@@ -1249,6 +1326,7 @@ class GeminiFirebaseAdapter(
                     if (!isGemini4) {
                         request.temperature?.let { temp -> put("temperature", temp.toDouble()) }
                     }
+                    request.maxOutputTokens?.takeIf { it > 0 }?.let { maxOut -> put("maxOutputTokens", maxOut) }
                     if (wantsThoughts) {
                         put("thinkingConfig", JSONObject().apply {
                             put("includeThoughts", true)
@@ -2263,6 +2341,87 @@ class GeminiFirebaseAdapter(
                 putInt(bytes.size)
             }.array()
             return header + bytes
+        }
+
+        const val FAST_FALLBACK_MODEL_ID = "gemini-3.5-flash-lite"
+        const val PRIMARY_FAILOVER_TIMEOUT_MS = 25_000L
+        const val FALLBACK_FAILOVER_TIMEOUT_MS = 35_000L
+
+        private val TRANSIENT_HTTP_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_REGEX = Regex("\\b(?:400|401|403)\\b")
+        private val TRANSIENT_PHRASES = listOf(
+            "unavailable",
+            "overloaded",
+            "high demand",
+            "resource exhausted",
+            "resource_exhausted",
+            "quota",
+            "rate limit",
+            "too many requests",
+            "deadline exceeded",
+            "timed out",
+            "connection reset"
+        )
+
+        fun resolveThinkingLevelForModel(
+            modelId: String,
+            overrideLevel: String? = null,
+            useHighThinking: Boolean = false,
+            forceDisableReasoning: Boolean = false
+        ): String {
+            val lower = modelId.trim().lowercase()
+            val cleanOverride = overrideLevel?.trim()?.uppercase().orEmpty()
+            return when {
+                lower == FAST_FALLBACK_MODEL_ID -> when {
+                    forceDisableReasoning -> "MINIMAL"
+                    cleanOverride in setOf("MINIMAL", "LOW", "MEDIUM", "HIGH") -> cleanOverride
+                    else -> "MINIMAL"
+                }
+                lower.contains("nano-banana") -> when {
+                    forceDisableReasoning -> "MINIMAL"
+                    cleanOverride in setOf("MINIMAL", "MEDIUM", "HIGH") -> cleanOverride
+                    else -> "MEDIUM"
+                }
+                lower.startsWith("gemini-4") || lower == "gemini-3.8-flash" -> when {
+                    // These models reject MINIMAL with HTTP 400; clamp safely to LOW.
+                    forceDisableReasoning || cleanOverride == "MINIMAL" -> "LOW"
+                    cleanOverride in setOf("LOW", "MEDIUM", "HIGH") -> cleanOverride
+                    useHighThinking -> "HIGH"
+                    else -> "LOW"
+                }
+                else -> ""
+            }
+        }
+
+        fun isModelUnavailableOnFirebase(e: Throwable): Boolean {
+            if (e is CancellationException) return false
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || "appcheck" in msg || "attestation" in msg || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) {
+                return false
+            }
+            return Regex("\\b404\\b").containsMatchIn(msg) ||
+                "not found" in msg ||
+                "is not supported" in msg ||
+                "does not exist" in msg ||
+                "unrecognized model" in msg ||
+                "publisher model" in msg
+        }
+
+        fun isTransientFirebaseFailure(e: Throwable): Boolean {
+            if (e is CancellationException && e !is TimeoutCancellationException) return false
+            if (e is TimeoutCancellationException ||
+                e is StreamIdleTimeoutException ||
+                e is RequestTimeoutException ||
+                e is QuotaExceededException ||
+                e is IOException
+            ) {
+                return true
+            }
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || "appcheck" in msg || "attestation" in msg || NON_TRANSIENT_HTTP_REGEX.containsMatchIn(msg)) {
+                return false
+            }
+            return TRANSIENT_HTTP_REGEX.containsMatchIn(msg) || TRANSIENT_PHRASES.any { it in msg }
         }
 
         fun normalizeLegacyModelId(id: String): String = when (id.trim().removePrefix("models/")) {

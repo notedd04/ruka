@@ -142,7 +142,8 @@ data class NormalizedChatRequest(
     val temperature: Float? = null,
     val toolsSchemaJson: String? = null,
     val isExplicitPlanMode: Boolean = false,
-    val forceDisableReasoning: Boolean = false
+    val forceDisableReasoning: Boolean = false,
+    val maxOutputTokens: Int? = null
 )
 
 sealed interface NormalizedStreamEvent {

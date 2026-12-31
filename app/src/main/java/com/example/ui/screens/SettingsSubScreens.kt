@@ -176,9 +176,14 @@ fun CalmSettingsHomeList(
     onSetTheme: (ThemePreference) -> Unit,
     onSetDeveloperMode: (Boolean) -> Unit,
     onSignOutConfirmed: () -> Unit,
+    onDeleteAccountConfirmed: suspend () -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
     modifier: Modifier = Modifier
 ) {
     var confirmSignOut by remember { mutableStateOf(false) }
+    var confirmDeleteAccount by remember { mutableStateOf(false) }
+    var isDeletingAccount by remember { mutableStateOf(false) }
+    val actionScope = rememberCoroutineScope()
+    val actionContext = LocalContext.current
 
     LazyColumn(
         modifier = modifier
@@ -215,25 +220,8 @@ fun CalmSettingsHomeList(
         item {
             CalmSettingsGroup(header = "Account") {
                 CalmSettingsRow(
-                    title = "Gemini connection",
-                    icon = Icons.Outlined.AutoAwesome,
-                    badgeText = geminiConnectionBadge,
-                    badgeTone = geminiConnectionTone,
-                    showChevron = true,
-                    testTag = "settings_row_gemini_connection",
-                    onClick = { onOpenRoute(SettingsSubRoute.GEMINI_CONNECTION) }
-                )
-                CalmRowDivider()
-                CalmSettingsRow(
-                    title = "Connected services",
-                    icon = Icons.Outlined.CloudDone,
-                    showChevron = true,
-                    testTag = "settings_row_connected_services",
-                    onClick = { onOpenRoute(SettingsSubRoute.CONNECTED_SERVICES) }
-                )
-                CalmRowDivider()
-                CalmSettingsRow(
                     title = "Backup and sync",
+                    subtitle = "Save chats and projects across devices",
                     icon = Icons.Outlined.CloudSync,
                     showChevron = true,
                     testTag = "settings_row_backup_sync",
@@ -244,14 +232,13 @@ fun CalmSettingsHomeList(
 
         // Group 2: AI
         item {
-            val settingsCtx = LocalContext.current
-            val settingsContainer = remember(settingsCtx) { AioContainer.getInstance(settingsCtx) }
-            val toggleScope = rememberCoroutineScope()
             CalmSettingsGroup(header = "AI") {
                 CalmSettingsRow(
                     title = "Default model",
                     icon = Icons.Outlined.SmartToy,
                     value = selectedModelLabel,
+                    badgeText = geminiConnectionBadge,
+                    badgeTone = geminiConnectionTone,
                     showChevron = true,
                     testTag = "settings_row_default_model",
                     onClick = onOpenModelPicker
@@ -263,66 +250,6 @@ fun CalmSettingsHomeList(
                     showChevron = true,
                     testTag = "settings_row_voice",
                     onClick = { onOpenRoute(SettingsSubRoute.VOICE) }
-                )
-                CalmRowDivider()
-                CalmSettingsRow(
-                    title = "Auto-approve actions",
-                    subtitle = "Chain file tools without asking between steps",
-                    icon = Icons.Outlined.Tune,
-                    trailing = {
-                        Switch(
-                            checked = preferences.autoApproveActions,
-                            onCheckedChange = onSetAutoApprove,
-                            modifier = Modifier.testTag("settings_toggle_auto_approve")
-                        )
-                    }
-                )
-                CalmRowDivider()
-                CalmSettingsRow(
-                    title = "Third-party media fallback",
-                    subtitle = "Allow Pollinations.ai when no Gemini image key is set",
-                    icon = Icons.Outlined.AutoAwesome,
-                    trailing = {
-                        Switch(
-                            checked = preferences.allowPollinationsImageFallback,
-                            onCheckedChange = { enabled ->
-                                toggleScope.launch {
-                                    settingsContainer.preferencesStore.setAllowPollinationsImageFallback(enabled)
-                                }
-                            },
-                            modifier = Modifier.testTag("settings_toggle_pollinations_fallback")
-                        )
-                    }
-                )
-            }
-        }
-
-        // Group 3: Workspace
-        item {
-            CalmSettingsGroup(header = "Workspace") {
-                CalmSettingsRow(
-                    title = "Active project",
-                    icon = Icons.Outlined.Folder,
-                    value = activeWorkspaceName,
-                    showChevron = true,
-                    testTag = "settings_row_active_project",
-                    onClick = onOpenWorkspacePicker
-                )
-                CalmRowDivider()
-                CalmSettingsRow(
-                    title = "Files and terminal",
-                    icon = Icons.Outlined.Terminal,
-                    showChevron = true,
-                    testTag = "settings_row_files_terminal",
-                    onClick = onOpenDuskWorkspace
-                )
-                CalmRowDivider()
-                CalmSettingsRow(
-                    title = "Project memory and patch log",
-                    icon = Icons.Outlined.Memory,
-                    showChevron = true,
-                    testTag = "settings_row_project_memory",
-                    onClick = onOpenProjectMemory
                 )
             }
         }
@@ -372,12 +299,15 @@ fun CalmSettingsHomeList(
             }
         }
 
-        // Group 5: Advanced (Progressive disclosure behind Developer mode)
+        // Group 4: Advanced (Progressive disclosure for power-user & optional beta features)
         item {
+            val settingsCtx = LocalContext.current
+            val settingsContainer = remember(settingsCtx) { AioContainer.getInstance(settingsCtx) }
+            val toggleScope = rememberCoroutineScope()
             CalmSettingsGroup(header = "Advanced") {
                 CalmSettingsRow(
-                    title = "Developer mode",
-                    subtitle = "Shows API keys, diagnostics, and raw tools",
+                    title = "Show advanced tools",
+                    subtitle = "Web session, API keys, Workspace OAuth, and terminal",
                     icon = Icons.Outlined.Code,
                     trailing = {
                         Switch(
@@ -388,6 +318,81 @@ fun CalmSettingsHomeList(
                     }
                 )
                 if (preferences.developerMode) {
+                    CalmRowDivider()
+                    CalmSettingsRow(
+                        title = "AI connection mode",
+                        subtitle = "Switch between Firebase AI, API key, or Web session",
+                        icon = Icons.Outlined.AutoAwesome,
+                        badgeText = geminiConnectionBadge,
+                        badgeTone = geminiConnectionTone,
+                        showChevron = true,
+                        testTag = "settings_row_gemini_connection",
+                        onClick = { onOpenRoute(SettingsSubRoute.GEMINI_CONNECTION) }
+                    )
+                    CalmRowDivider()
+                    CalmSettingsRow(
+                        title = "Connected services (Beta)",
+                        subtitle = "Google Workspace scopes & GitHub integration",
+                        icon = Icons.Outlined.CloudDone,
+                        showChevron = true,
+                        testTag = "settings_row_connected_services",
+                        onClick = { onOpenRoute(SettingsSubRoute.CONNECTED_SERVICES) }
+                    )
+                    CalmRowDivider()
+                    CalmSettingsRow(
+                        title = "Active project",
+                        icon = Icons.Outlined.Folder,
+                        value = activeWorkspaceName,
+                        showChevron = true,
+                        testTag = "settings_row_active_project",
+                        onClick = onOpenWorkspacePicker
+                    )
+                    CalmRowDivider()
+                    CalmSettingsRow(
+                        title = "Local workspace & terminal",
+                        icon = Icons.Outlined.Terminal,
+                        showChevron = true,
+                        testTag = "settings_row_files_terminal",
+                        onClick = onOpenDuskWorkspace
+                    )
+                    CalmRowDivider()
+                    CalmSettingsRow(
+                        title = "Project memory & patch log",
+                        icon = Icons.Outlined.Memory,
+                        showChevron = true,
+                        testTag = "settings_row_project_memory",
+                        onClick = onOpenProjectMemory
+                    )
+                    CalmRowDivider()
+                    CalmSettingsRow(
+                        title = "Auto-approve actions",
+                        subtitle = "Chain file tools without asking between steps",
+                        icon = Icons.Outlined.Tune,
+                        trailing = {
+                            Switch(
+                                checked = preferences.autoApproveActions,
+                                onCheckedChange = onSetAutoApprove,
+                                modifier = Modifier.testTag("settings_toggle_auto_approve")
+                            )
+                        }
+                    )
+                    CalmRowDivider()
+                    CalmSettingsRow(
+                        title = "Third-party media fallback",
+                        subtitle = "Allow Pollinations.ai when no Gemini image key is set",
+                        icon = Icons.Outlined.AutoAwesome,
+                        trailing = {
+                            Switch(
+                                checked = preferences.allowPollinationsImageFallback,
+                                onCheckedChange = { enabled ->
+                                    toggleScope.launch {
+                                        settingsContainer.preferencesStore.setAllowPollinationsImageFallback(enabled)
+                                    }
+                                },
+                                modifier = Modifier.testTag("settings_toggle_pollinations_fallback")
+                            )
+                        }
+                    )
                     CalmRowDivider()
                     CalmSettingsRow(
                         title = "Models and keys",
@@ -424,7 +429,7 @@ fun CalmSettingsHomeList(
             }
         }
 
-        // Quiet muted-red Sign out last
+        // Quiet muted-red Sign out & Delete account last
         if (currentUser != null) {
             item {
                 Spacer(Modifier.height(16.dp))
@@ -434,6 +439,13 @@ fun CalmSettingsHomeList(
                         icon = Icons.AutoMirrored.Outlined.Logout,
                         testTag = "settings_sign_out_row",
                         onClick = { confirmSignOut = true }
+                    )
+                    CalmRowDivider()
+                    CalmDangerRow(
+                        title = if (isDeletingAccount) "Deleting account & data…" else "Delete account & cloud data",
+                        icon = Icons.Outlined.DeleteOutline,
+                        testTag = "settings_delete_account_row",
+                        onClick = { if (!isDeletingAccount) confirmDeleteAccount = true }
                     )
                 }
             }
@@ -460,7 +472,7 @@ fun CalmSettingsHomeList(
     if (confirmSignOut) {
         CalmConfirmationDialog(
             title = "Sign out of Google?",
-            body = "Saved Gemini web-session accounts stay encrypted in your device vault.",
+            body = "Saved local projects stay on this device until you delete them.",
             confirmLabel = "Sign out",
             destructive = true,
             onConfirm = {
@@ -468,6 +480,29 @@ fun CalmSettingsHomeList(
                 onSignOutConfirmed()
             },
             onDismiss = { confirmSignOut = false }
+        )
+    }
+
+    if (confirmDeleteAccount) {
+        CalmConfirmationDialog(
+            title = "Delete account & all data?",
+            body = "Permanently deletes your AIO Google account link, cloud sync records, saved API keys, and local chats/projects from this device. This cannot be undone.",
+            confirmLabel = "Delete everything",
+            destructive = true,
+            onConfirm = {
+                confirmDeleteAccount = false
+                isDeletingAccount = true
+                actionScope.launch {
+                    val outcome = onDeleteAccountConfirmed()
+                    isDeletingAccount = false
+                    Toast.makeText(
+                        actionContext,
+                        outcome.getOrElse { it.localizedMessage ?: "Account deletion failed." },
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            },
+            onDismiss = { confirmDeleteAccount = false }
         )
     }
 }
@@ -629,10 +664,19 @@ fun GeminiConnectionSubScreen(
 
                 GeminiConnectionMode.GOOGLE_ACCOUNT -> {
                     item {
-                        CalmSettingsGroup(header = "Google account") {
+                        CalmSettingsGroup(header = "Firebase AI (Default)") {
+                            CalmSettingsRow(
+                                title = "Built-in Gemini active",
+                                subtitle = "Primary: Gemini 4 Hydrogen with automatic failover to Gemini 3.5 Flash-Lite. No API key required.",
+                                icon = Icons.Outlined.AutoAwesome,
+                                badgeText = "Ready",
+                                badgeTone = CalmBadgeTone.SUCCESS,
+                                showChevron = false
+                            )
+                            CalmRowDivider()
                             CalmSettingsRow(
                                 title = "Manage Google sign-in",
-                                subtitle = "Existing Google account route",
+                                subtitle = "Optional account sign-in for cloud sync",
                                 icon = Icons.Outlined.Person,
                                 showChevron = true,
                                 onClick = onOpenAccountSignIn
@@ -1152,10 +1196,10 @@ fun ConnectedServicesSubScreen(
             item {
                 CalmSettingsGroup(header = "Services") {
                     CalmSettingsRow(
-                        title = "Google services",
-                        subtitle = "Drive, Docs, Calendar and Gmail",
-                        badgeText = if (workspaceSnapshot.hasWorkspaceConsent) "Ready" else "Needs access",
-                        badgeTone = if (workspaceSnapshot.hasWorkspaceConsent) CalmBadgeTone.SUCCESS else CalmBadgeTone.WARNING,
+                        title = "Google Workspace (Beta)",
+                        subtitle = "Optional Drive, Docs, Calendar and Gmail — requires test-user approval during beta",
+                        badgeText = if (workspaceSnapshot.hasWorkspaceConsent) "Ready" else "Optional",
+                        badgeTone = if (workspaceSnapshot.hasWorkspaceConsent) CalmBadgeTone.SUCCESS else CalmBadgeTone.NEUTRAL,
                         showChevron = true,
                         onClick = { showGoogleDetail = !showGoogleDetail }
                     )

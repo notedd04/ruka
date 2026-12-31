@@ -205,7 +205,12 @@ class AioContainer(context: Context) {
 
     val modelRouter = ModelRouter()
     val workflowEngine = WorkflowExecutionEngine(providerRegistry, database)
-    val firestoreSyncRepository = FirestoreSyncRepository(appContext, database)
+    val cloudTombstoneStore = com.example.data.remote.CloudDeletionTombstoneStore(appContext)
+    val firestoreSyncRepository = FirestoreSyncRepository(
+        context = appContext,
+        localDb = database,
+        tombstoneStore = cloudTombstoneStore
+    )
     val cloudRuntimeSyncRepository = com.example.data.remote.CloudRuntimeSyncRepository(appContext, database)
     val remoteComputeManager = com.example.engine.RemoteComputeManager(keyVault, httpClient)
     val codespaceWorkspaceManager = com.example.engine.CodespaceWorkspaceManager(appContext, keyVault, httpClient)

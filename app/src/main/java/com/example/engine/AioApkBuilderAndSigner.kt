@@ -166,7 +166,7 @@ object AioApkBuilderAndSigner {
                 sizeBytes = outFile.length(),
                 sha256CertFingerprint = identity.sha256Fingerprint,
                 signatureVerified = true,
-                verificationNote = "${verified.second} · WebView Wrapper APK (HTML/JS only — use Cloud CI for Kotlin/Compose)"
+                verificationNote = "${verified.second} · Standalone WebView APK (ready to save or share)"
             )
         }
     }
@@ -240,24 +240,47 @@ object AioApkBuilderAndSigner {
         return loadOrCreateAioSigningIdentity(File(dir, "aio_app_signing.p12"), context).sha256Fingerprint
     }
 
-    fun launchSystemApkInstaller(context: Context, apkFile: File): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
-        ) {
-            val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                data = Uri.parse("package:${context.packageName}")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun suggestedExportFileName(appLabel: String): String {
+        val slug = appLabel.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .ifBlank { "aio_app" }
+            .take(32)
+        return "$slug.apk"
+    }
+
+    suspend fun saveApkToUri(
+        context: Context,
+        apkFile: File,
+        destinationUri: Uri
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        runCatching {
+            var totalBytes = 0L
+            FileInputStream(apkFile).use { input ->
+                val out = context.contentResolver.openOutputStream(destinationUri, "w")
+                    ?: error("Could not open destination file for writing.")
+                out.use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        totalBytes += read
+                    }
+                    output.flush()
+                }
             }
-            runCatching { context.startActivity(permIntent) }
-            return false
+            require(totalBytes > 0L) { "Exported APK was empty." }
+            totalBytes
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(installIntent)
-        return true
+    }
+
+    fun buildExportSummary(artifact: VerifiedApkArtifact): String = buildString {
+        appendLine("App: ${artifact.appLabel}")
+        appendLine("Package: ${artifact.packageName}")
+        appendLine("Size: ${artifact.sizeBytes / 1024} KB (${artifact.sizeBytes} bytes)")
+        appendLine("Signature: ${if (artifact.signatureVerified) "Verified (v1 + v2)" else "Unverified"}")
+        append("SHA-256: ${artifact.sha256CertFingerprint}")
     }
 
     fun shareApkFile(context: Context, apkFile: File, title: String) {
@@ -265,7 +288,7 @@ object AioApkBuilderAndSigner {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/vnd.android.package-archive"
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "$title.apk")
+            putExtra(Intent.EXTRA_SUBJECT, suggestedExportFileName(title))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "Share $title APK"))

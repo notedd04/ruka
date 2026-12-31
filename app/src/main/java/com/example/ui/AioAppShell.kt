@@ -189,9 +189,6 @@ fun AioAppShell(
     var accountReturnRoute by rememberSaveable { mutableStateOf("chat") }
     var hasAttemptedLaunchAuth by rememberSaveable { mutableStateOf(false) }
     var setupProviderTarget by remember { mutableStateOf<ProviderId?>(null) }
-    var canDrawOverlay by remember { mutableStateOf(voiceCoordinator.canDrawSystemOverlay()) }
-    var showOverlayPromptDialog by remember { mutableStateOf(false) }
-    var dismissedOverlayPrompt by rememberSaveable { mutableStateOf(false) }
 
     val preferences by mainViewModel.preferences.collectAsStateWithLifecycle()
     val activeBoundProjectId by chatViewModel.activeBoundProjectId.collectAsStateWithLifecycle()
@@ -200,11 +197,9 @@ fun AioAppShell(
         runCatching { CredentialManager.create(context) }.getOrNull()
     }
 
-    DisposableEffect(lifecycleOwner, preferences.systemOverlayEnabled) {
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                canDrawOverlay = voiceCoordinator.canDrawSystemOverlay()
-                voiceCoordinator.syncOverlayService(preferences.systemOverlayEnabled)
                 chatViewModel.onAppResumeSync()
             }
         }
@@ -563,13 +558,7 @@ fun AioAppShell(
     }
 
     fun handleMinimizeVoiceCall() {
-        val allowed = voiceCoordinator.canDrawSystemOverlay()
-        canDrawOverlay = allowed
-        if (preferences.systemOverlayEnabled && !allowed && !dismissedOverlayPrompt) {
-            showOverlayPromptDialog = true
-        } else {
-            chatViewModel.setVoiceCallMinimized(true)
-        }
+        chatViewModel.setVoiceCallMinimized(true)
     }
 
     BackHandler(enabled = currentRoute != "chat") {
@@ -1109,7 +1098,6 @@ fun AioAppShell(
                                 remoteComputeState = remoteComputeState,
                                 voiceLabel = activeVoiceLabel,
                                 availableVoices = availableDeviceVoices,
-                                canDrawSystemOverlay = canDrawOverlay,
                                 onSetTheme = { mainViewModel.setTheme(it) },
                                 onSetThemeProfile = { mainViewModel.setThemeProfile(it) },
                                 onSetIconCostume = { mainViewModel.setIconCostume(it) },
@@ -1153,19 +1141,8 @@ fun AioAppShell(
                                 onSetVoiceTuning = { r, p -> mainViewModel.setVoiceTuning(r, p) },
                                 onAuditionVoice = { mainViewModel.auditionSelectedVoice() },
                                 voiceTestStatus = voiceTestStatus,
-                                onSetSystemOverlayEnabled = { mainViewModel.setSystemOverlayEnabled(it) },
-                                onOpenOverlayPermission = {
-                                    runCatching {
-                                        context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
-                                    }.onFailure {
-                                        android.widget.Toast.makeText(
-                                            context,
-                                            "Overlay settings are unavailable on this device.",
-                                            android.widget.Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                },
                                 onLoadDeviceVoices = { mainViewModel.loadAvailableDeviceVoices() },
+                                onDeleteAccountAndData = { mainViewModel.deleteAccountAndAllData(launchCredentialManager) },
                                 onReplayIntro = { showIntro = true },
                                 selectedModelId = selectedModelId,
                                 selectedProviderId = selectedProviderId,
@@ -1260,6 +1237,7 @@ fun AioAppShell(
                                 onRefreshRemoteCompute = { mainViewModel.refreshRemoteComputeState() },
                                 onStartGithubDeviceFlow = { mainViewModel.startGithubDeviceFlow(it) },
                                 onCancelGithubDeviceFlow = { mainViewModel.cancelGithubDeviceFlow() },
+                                onDeleteAccountAndData = { mainViewModel.deleteAccountAndAllData(launchCredentialManager) },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -1377,7 +1355,6 @@ fun AioAppShell(
             UniversalVoiceCallOverlay(
                 state = voiceCallState,
                 availableDeviceVoices = availableDeviceVoices,
-                canDrawSystemOverlay = canDrawOverlay,
                 onStartOrRetry = { startVoiceCallWithNotificationCheck() },
                 onSwitchToUniversal = {
                     chatViewModel.selectVoicePipeline(com.example.voice.VoicePipelineMode.CONTINUOUS_VAD)
@@ -1399,61 +1376,8 @@ fun AioAppShell(
                 onInstallSystemVoices = {
                     runCatching { context.startActivity(chatViewModel.installSystemVoicesIntent()) }
                 },
-                onRequestSystemOverlay = {
-                    runCatching {
-                        context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
-                    }.onFailure {
-                        android.widget.Toast.makeText(
-                            context,
-                            "Overlay settings are unavailable on this device.",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                },
                 developerMode = preferences.developerMode,
                 onEndCall = { chatViewModel.stopVoiceCall() }
-            )
-        }
-
-        if (showOverlayPromptDialog) {
-            AlertDialog(
-                onDismissRequest = {
-                    showOverlayPromptDialog = false
-                    dismissedOverlayPrompt = true
-                    chatViewModel.setVoiceCallMinimized(true)
-                },
-                title = { Text("Keep Live Voice Control Active?") },
-                text = {
-                    Text(
-                        "Allow 'Display over other apps' to keep floating voice controls accessible over other apps during active sessions."
-                    )
-                },
-                confirmButton = {
-                    Button(onClick = {
-                        showOverlayPromptDialog = false
-                        chatViewModel.setVoiceCallMinimized(true)
-                        runCatching {
-                            context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
-                        }.onFailure {
-                            android.widget.Toast.makeText(
-                                context,
-                                "Overlay settings are unavailable on this device.",
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }) {
-                        Text("Allow Draw Over Apps")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = {
-                        showOverlayPromptDialog = false
-                        dismissedOverlayPrompt = true
-                        chatViewModel.setVoiceCallMinimized(true)
-                    }) {
-                        Text("In-App Only")
-                    }
-                }
             )
         }
 

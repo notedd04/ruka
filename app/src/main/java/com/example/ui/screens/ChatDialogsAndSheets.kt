@@ -935,7 +935,6 @@ fun ContextInspectorSheet(
 fun UniversalVoiceCallOverlay(
     state: VoiceCallUiState,
     availableDeviceVoices: List<NaturalVoiceOption> = emptyList(),
-    canDrawSystemOverlay: Boolean = true,
     onStartOrRetry: () -> Unit,
     onSwitchToUniversal: () -> Unit,
     onMinimize: () -> Unit,
@@ -953,7 +952,6 @@ fun UniversalVoiceCallOverlay(
     onSetVoiceTuning: (rate: Float, pitch: Float) -> Unit = { _, _ -> },
     onAuditionVoice: () -> Unit = {},
     onInstallSystemVoices: () -> Unit = {},
-    onRequestSystemOverlay: () -> Unit = {},
     developerMode: Boolean = false,
     onEndCall: () -> Unit
 ) {
@@ -2042,15 +2040,6 @@ fun UniversalVoiceCallOverlay(
                                             .minimumInteractiveComponentSize()
                                             .testTag("vc_sheet_input_${engine.name.lowercase()}")
                                     )
-                                }
-                            }
-
-                            if (!canDrawSystemOverlay) {
-                                OutlinedButton(
-                                    onClick = onRequestSystemOverlay,
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                ) {
-                                    Text("Allow floating bubble over other apps", fontSize = 12.sp)
                                 }
                             }
 

@@ -49,6 +49,7 @@ object WorkModeResolver {
             """animat(?:e|ed|ion|ions)|motion\s*graphic|living\s*ink|muse(?:\s*motion)?|kinetic|showreel|title\s*sequence|""" +
             """svg\s*(?:morph|anim|draw)|vector\s*(?:art|motion|anim)|morph(?:ing)?|canvas|generative\s*art|visual\s*toy|visual\s*direction|""" +
             """html\s*(?:page|file|game)?|landing\s*page|mini\s*app|widget|synth|drum\s*machine|""" +
+            """saas|dashboard|crm|invoice|kanban|analytics|spreadsheet|planner|admin\s+panel|calculator|tracker|""" +
             """visual\s*novel|interactive\s*fiction|canvas\s*game|""" +
             """(?:personal\s+)?(?:bio|portfolio|profile)\s*page|link[\s-]?in[\s-]?bio|""" +
             """(?:web)?site|webpage|landing|invitation|poster|zine|lookbook)\b""",
@@ -74,7 +75,7 @@ object WorkModeResolver {
     )
 
     /**
-     * True when the prompt is a playable / visual artifact that should ship as one runnable unit
+     * True when the prompt is a playable / visual / SaaS utility artifact that should ship as one runnable unit
      * unless the user asked for multi-file, modular, or long-term project architecture.
      */
     fun prefersSingleShotCreation(prompt: String): Boolean {
@@ -88,7 +89,7 @@ object WorkModeResolver {
         if (EXPLICIT_SINGLE_FILE_RE.containsMatchIn(t)) return true
         if (ARTISTIC_DIRECTION_RE.containsMatchIn(t)) return true
         if (SINGLE_SHOT_ARTIFACT_RE.containsMatchIn(t)) return true
-        // Category detector agrees (game, motion, open world, website, art)
+        // Category detector agrees (game, motion, open world, website, art, SaaS utility)
         val cat = AioStagedCreationEngine.detectIntendedCategory(t)
         return cat == ArtifactCategory.GAME ||
             cat == ArtifactCategory.THREE_D_MODEL ||
@@ -96,7 +97,8 @@ object WorkModeResolver {
             cat == ArtifactCategory.MUSIC_AUDIO ||
             cat == ArtifactCategory.ART_IMAGE ||
             cat == ArtifactCategory.COMIC ||
-            cat == ArtifactCategory.WEBSITE
+            cat == ArtifactCategory.WEBSITE ||
+            cat == ArtifactCategory.APP_SOFTWARE
     }
 
     /** Scaffold Clean Architecture / modular folders for empty multi-file or long-term projects. */

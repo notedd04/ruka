@@ -756,10 +756,64 @@ object OffscreenCreationInspector {
                 loadJson: function(k, fb){ return fb; },
                 removeData: function(){ return true; },
                 listKeys: function(){ return []; },
+                db: {
+                  list: function(){ return []; },
+                  get: function(){ return null; },
+                  upsert: function(col, rec){ return rec || {}; },
+                  remove: function(){ return true; },
+                  replaceAll: function(){ return true; },
+                  clear: function(){ return true; }
+                },
+                print: function(){ return true; },
                 getViewport: function(){ return { width: $viewportW, height: $viewportH, dpr: 1, orientation: '${if (viewportW >= viewportH) "landscape" else "portrait"}', safeTop: 0, safeBottom: 0 }; },
                 toast: function(){},
-                share: function(){},
-                close: function(){}
+                share: function(){ return true; },
+                close: function(){},
+                clipboard: {
+                  copy: function(){ return true; },
+                  read: function(){ return ''; }
+                },
+                notify: function(){ return true; },
+                requestPermission: function(){ return Promise.resolve(true); },
+                pickImage: function(){ return Promise.resolve(null); },
+                device: {
+                  getBattery: function(){ return { level: 100, charging: true }; },
+                  getNetwork: function(){ return { connected: true, type: 'wifi' }; },
+                  getInfo: function(){ return { model: 'AIO', sdk: 34 }; },
+                  speak: function(){ return true; },
+                  stopSpeaking: function(){}
+                },
+                sensors: {
+                  startAccelerometer: function(){ return false; },
+                  stopAccelerometer: function(){},
+                  onAccelerometer: function(){},
+                  startGyroscope: function(){ return false; },
+                  stopGyroscope: function(){},
+                  onGyroscope: function(){}
+                },
+                storage: {
+                  read: function(k, fb){ return fb !== undefined ? fb : ''; },
+                  write: function(){ return true; },
+                  remove: function(){ return true; },
+                  keys: function(){ return []; }
+                },
+                files: {
+                  open: function(){ return Promise.resolve(null); },
+                  save: function(){ return Promise.resolve({ saved: false }); }
+                },
+                apps: {
+                  launch: function(){ return false; },
+                  openUrl: function(){ return false; },
+                  share: function(){ return true; }
+                },
+                media: {
+                  requestPermission: function(){ return Promise.resolve(true); },
+                  hasPermission: function(){ return true; },
+                  listAudio: function(){ return Promise.resolve({ items: [] }); },
+                  listFolders: function(){ return Promise.resolve({ folders: [] }); },
+                  getArtworkUrl: function(){ return ''; },
+                  getStreamUrl: function(){ return ''; }
+                }
               };
               window.addEventListener('error', function(e){
                 if (window.__aioInspectPort && window.__aioInspectPort.postMessage && e) {

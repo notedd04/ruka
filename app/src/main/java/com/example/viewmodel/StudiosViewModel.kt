@@ -1213,6 +1213,10 @@ class StudiosViewModel(
 
     fun deleteKnowledgeNode(id: String) {
         viewModelScope.launch {
+            container.cloudTombstoneStore.recordDeletion(
+                com.example.data.remote.CloudDeletionTombstoneStore.COL_KNOWLEDGE,
+                id
+            )
             container.database.deleteKnowledgeNodeCascade(id)
         }
     }

@@ -72,167 +72,24 @@ object MediaLibraryManager {
 
     private val executor = Executors.newFixedThreadPool(4)
 
-    fun audioReadPermission(): String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        Manifest.permission.READ_MEDIA_AUDIO
-    } else {
-        Manifest.permission.READ_EXTERNAL_STORAGE
-    }
+    fun audioReadPermission(): String = ""
 
-    fun hasAudioPermission(context: Context): Boolean =
-        ContextCompat.checkSelfPermission(context, audioReadPermission()) == PackageManager.PERMISSION_GRANTED
+    fun hasAudioPermission(context: Context): Boolean = false
 
     fun scanDeviceAudioJson(context: Context, maxTracks: Int = 250): String {
-        if (!hasAudioPermission(context)) {
-            return JSONObject()
-                .put("permissionGranted", false)
-                .put("permission", audioReadPermission())
-                .put("tracks", JSONArray())
-                .toString()
-        }
-
-        val tracks = JSONArray()
-        val projection = arrayOf(
-            MediaStore.Audio.Media._ID,
-            MediaStore.Audio.Media.TITLE,
-            MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.ALBUM,
-            MediaStore.Audio.Media.ALBUM_ID,
-            MediaStore.Audio.Media.DURATION,
-            MediaStore.Audio.Media.IS_MUSIC
-        )
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 8000"
-        val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
-        val artCacheDir = File(context.cacheDir, "music_art").apply { mkdirs() }
-
-        runCatching {
-            context.contentResolver.query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                selection,
-                null,
-                sortOrder
-            )?.use { cursor ->
-                val idCol = cursor.getColumnIndex(MediaStore.Audio.Media._ID).takeIf { it >= 0 } ?: return@use
-                val titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
-                val artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
-                val albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
-                val albumIdCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ID)
-                val durCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
-
-                var count = 0
-                while (cursor.moveToNext() && count < maxTracks) {
-                    val id = cursor.getLong(idCol)
-                    val title = if (titleCol >= 0) cursor.getString(titleCol)?.takeIf { it.isNotBlank() } ?: "Unknown Track" else "Unknown Track"
-                    val rawArtist = if (artistCol >= 0) cursor.getString(artistCol).orEmpty().trim() else ""
-                    val artist = if (rawArtist.isBlank() || rawArtist == "<unknown>") "Unknown Artist" else rawArtist
-                    val rawAlbum = if (albumCol >= 0) cursor.getString(albumCol).orEmpty().trim() else ""
-                    val album = if (rawAlbum.isBlank() || rawAlbum == "<unknown>") "Single" else rawAlbum
-                    val albumId = if (albumIdCol >= 0) cursor.getLong(albumIdCol) else 0L
-                    val durationMs = if (durCol >= 0) cursor.getLong(durCol).coerceAtLeast(0L) else 0L
-                    val contentUri = ContentUris.withAppendedId(
-                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                        id
-                    )
-                    // Extract embedded cover lazily only for the first 48 tracks or if already cached
-                    val artDataUrl = if (count < 48 || File(artCacheDir, "alb_$albumId.b64").exists()) {
-                        resolveAlbumArtDataUrl(context, contentUri, albumId, artCacheDir)
-                    } else ""
-
-                    tracks.put(
-                        AioAudioTrack(
-                            id = "local_$id",
-                            title = title,
-                            artist = artist,
-                            album = album,
-                            durationMs = durationMs,
-                            uri = contentUri.toString(),
-                            artwork = artDataUrl,
-                            source = "local",
-                            isFullLength = true,
-                            badge = "Local Audio"
-                        ).toJson()
-                    )
-                    count++
-                }
-            }
-        }
-
         return JSONObject()
-            .put("permissionGranted", true)
-            .put("permission", audioReadPermission())
-            .put("tracks", tracks)
+            .put("permissionGranted", false)
+            .put("useDocumentPicker", true)
+            .put("message", "Select audio files with the system file picker (no broad storage permission needed).")
+            .put("tracks", JSONArray())
             .toString()
-    }
-
-    private fun resolveAlbumArtDataUrl(
-        context: Context,
-        trackUri: Uri,
-        albumId: Long,
-        artCacheDir: File
-    ): String {
-        val cacheFile = File(artCacheDir, "alb_$albumId.b64")
-        val noneFile = File(artCacheDir, "alb_${albumId}_none")
-        if (cacheFile.exists()) {
-            return runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrDefault("")
-        }
-        if (noneFile.exists()) return ""
-
-        var embeddedBytes: ByteArray? = null
-        val retriever = MediaMetadataRetriever()
-        runCatching {
-            retriever.setDataSource(context, trackUri)
-            embeddedBytes = retriever.embeddedPicture
-        }
-        runCatching { retriever.release() }
-
-        if (embeddedBytes == null && albumId > 0L) {
-            runCatching {
-                val artUri = ContentUris.withAppendedId(
-                    Uri.parse("content://media/external/audio/albumart"),
-                    albumId
-                )
-                context.contentResolver.openInputStream(artUri)?.use { input ->
-                    embeddedBytes = input.readBytes()
-                }
-            }
-        }
-
-        val rawBytes = embeddedBytes
-        if (rawBytes == null || rawBytes.isEmpty()) {
-            runCatching { noneFile.writeText("0") }
-            return ""
-        }
-
-        val encoded = runCatching {
-            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
-                ?: return@runCatching ""
-            val maxDim = 160
-            val scale = minOf(maxDim.toFloat() / decoded.width.coerceAtLeast(1), maxDim.toFloat() / decoded.height.coerceAtLeast(1), 1f)
-            val w = (decoded.width * scale).toInt().coerceAtLeast(32)
-            val h = (decoded.height * scale).toInt().coerceAtLeast(32)
-            val scaled = if (w != decoded.width || h != decoded.height) {
-                Bitmap.createScaledBitmap(decoded, w, h, true).also { decoded.recycle() }
-            } else decoded
-            val baos = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 76, baos)
-            scaled.recycle()
-            "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-        }.getOrDefault("")
-
-        if (encoded.isNotBlank()) {
-            runCatching { cacheFile.writeText(encoded, Charsets.UTF_8) }
-        } else {
-            runCatching { noneFile.writeText("0") }
-        }
-        return encoded
     }
 
     /**
      * Searches multi-source online music: Jamendo (full-length streaming tracks),
      * Deezer (high-res art & 30s HQ previews), and iTunes Search with 4-second timeouts.
      */
-    fun searchOnlineTracksJson(query: String): String {
+    fun searchOnlineTracksJson(query: String, jamendoClientId: String = ""): String {
         val clean = query.trim()
         if (clean.isBlank()) {
             return JSONObject().put("query", "").put("tracks", JSONArray()).toString()
@@ -243,15 +100,18 @@ object MediaLibraryManager {
 
         val tasks = mutableListOf<Future<List<AioAudioTrack>>>()
 
-        // 1. Jamendo (Full open tracks)
-        tasks.add(executor.submit<List<AioAudioTrack>> {
-            val list = mutableListOf<AioAudioTrack>()
-            runCatching {
-                val url = "https://api.jamendo.com/v3.0/tracks/?client_id=56d30c95&format=json&limit=15&search=$encodedQuery&include=musicinfo&audioformat=mp32"
-                val req = Request.Builder().url(url).header("Accept", "application/json").build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val root = JSONObject(resp.body?.string().orEmpty())
+        // 1. Jamendo (Full open tracks, only when user configured a Jamendo Client ID)
+        val cleanJamendoClientId = jamendoClientId.trim()
+        if (cleanJamendoClientId.isNotEmpty()) {
+            tasks.add(executor.submit<List<AioAudioTrack>> {
+                val list = mutableListOf<AioAudioTrack>()
+                runCatching {
+                    val encodedClientId = URLEncoder.encode(cleanJamendoClientId, "UTF-8")
+                    val url = "https://api.jamendo.com/v3.0/tracks/?client_id=$encodedClientId&format=json&limit=15&search=$encodedQuery&include=musicinfo&audioformat=mp32"
+                    val req = Request.Builder().url(url).header("Accept", "application/json").build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val root = JSONObject(resp.body?.string().orEmpty())
                         val results = root.optJSONArray("results") ?: JSONArray()
                         for (i in 0 until results.length()) {
                             val item = results.optJSONObject(i) ?: continue
@@ -278,11 +138,12 @@ object MediaLibraryManager {
                                 )
                             )
                         }
+                        }
                     }
                 }
-            }
-            list
-        })
+                list
+            })
+        }
 
         // 2. Deezer (HQ previews & high-res artwork)
         tasks.add(executor.submit<List<AioAudioTrack>> {

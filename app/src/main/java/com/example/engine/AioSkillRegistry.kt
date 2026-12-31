@@ -65,16 +65,16 @@ object AioSkillRegistry {
         ),
         AioDomainSkill(
             id = "production_app",
-            title = "Production Multi-Screen App & Workspace",
+            title = "Production Multi-Screen SaaS App & Workspace",
             category = ArtifactCategory.APP_SOFTWARE,
             keywords = Regex(
-                """\b(?:full\s*app|complete\s*app|operating\s*system|desktop\s*os|mobile\s*os|browser|file\s*manager|email\s*client|chat\s*app|notes?\s*app|finance|budget|expense|banking|habit|fitness|workout|nutrition|recipe|calendar|kanban|crm|dashboard|analytics|store|shop|marketplace|weather\s*app|map\s*app|clock|alarm|timer|calculator|ide|code\s*editor)\b""",
+                """\b(?:saas|full\s*app|complete\s*app|operating\s*system|desktop\s*os|mobile\s*os|browser|file\s*manager|email\s*client|chat\s*app|notes?\s*app|finance|budget|expense|invoice|billing|subscription|banking|habit|fitness|workout|nutrition|recipe|calendar|kanban|crm|erp|inventory|booking|pos|dashboard|analytics|store|shop|ecommerce|marketplace|weather\s*app|map\s*app|clock|alarm|timer|calculator|ide|code\s*editor)\b""",
                 RegexOption.IGNORE_CASE
             ),
             instructions = """
-                - Build an installed-grade multi-screen app from first principles: responsive bottom nav bar on `<768px` mobile (48px+ touch targets) and clean side rail on `>=768px` tablet/desktop, 3–5 genuinely deep screens with zero stubs or dead buttons.
-                - Complete Data Flow: real interactive state schema (no Lorem Ipsum or dead placeholders), full create/edit/delete CRUD with inline validation, instant search/filter/sort, undo snackbar on destructive deletes, `AIO.saveData` + `localStorage` persistence, and JSON/CSV export via `AIO.files.save`.
-                - Intentional Art Direction: cohesive color tokens (`prefers-color-scheme` aware), 1px structural hairlines, crisp typographic hierarchy, `tabular-nums` on every metric/currency/timer, inline `<svg viewBox="0 0 24 24">` icons everywhere.
+                - Build an installed-grade multi-screen SaaS app from first principles: responsive bottom nav bar on `<768px` mobile (48px+ touch targets) and clean side rail on `>=768px` tablet/desktop (`@use store,ui,router,charts`), 3–5 genuinely deep views with zero stub buttons.
+                - Complete Data & Native Android Flow: real interactive schema persisted via `AIO.db.list/upsert/remove` (or `AIO.saveData` + `localStorage`), full create/edit/delete CRUD with inline validation, instant search/filter/sort, undo toast on destructive deletes, live SVG analytics (`aio.charts.line/bar/donut`), photo import (`AIO.pickImage`), document import (`AIO.files.open`), JSON/CSV/Blob export (`AIO.files.save`), and native PDF/print (`AIO.print`) + share (`AIO.share`).
+                - Intentional Art Direction: cohesive design tokens (`prefers-color-scheme` aware), 1px structural hairlines, crisp typographic hierarchy, `tabular-nums` on every metric/currency/timer, inline `<svg viewBox="0 0 24 24">` icons everywhere.
             """.trimIndent()
         ),
         AioDomainSkill(

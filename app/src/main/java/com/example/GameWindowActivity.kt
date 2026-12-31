@@ -38,6 +38,8 @@ import android.os.StatFs
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.provider.AlarmClock
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -629,6 +631,23 @@ class GameWindowActivity : ComponentActivity() {
                 postBridgeReply(replyProxy, id, true, true)
                 runOnUiThread { finish() }
             }
+            "printDocument" -> {
+                val jobName = args.optString("title", "").trim().ifBlank { currentTitle.ifBlank { "AIO Document" } }
+                runOnUiThread {
+                    val wv = activeWebView
+                    val pm = getSystemService(Context.PRINT_SERVICE) as? PrintManager
+                    if (wv != null && pm != null) {
+                        val printed = runCatching {
+                            val adapter = wv.createPrintDocumentAdapter(jobName)
+                            pm.print(jobName, adapter, PrintAttributes.Builder().build())
+                            true
+                        }.getOrDefault(false)
+                        postBridgeReply(replyProxy, id, true, printed)
+                    } else {
+                        postBridgeReply(replyProxy, id, true, false)
+                    }
+                }
+            }
             "mediaScanLibrary" -> {
                 ioExecutor.execute {
                     val json = MediaLibraryManager.scanDeviceAudioJson(this@GameWindowActivity)
@@ -639,7 +658,11 @@ class GameWindowActivity : ComponentActivity() {
             "mediaSearchOnline" -> {
                 val q = args.optString("query", "")
                 ioExecutor.execute {
-                    val json = MediaLibraryManager.searchOnlineTracksJson(q)
+                    val jamendoKey = runCatching {
+                        com.example.core.AioContainer.getInstance(this@GameWindowActivity).keyVault
+                            .getKey(com.example.core.security.SecretProviderKey.JAMENDO)
+                    }.getOrDefault("")
+                    val json = MediaLibraryManager.searchOnlineTracksJson(q, jamendoKey)
                     val parsedJson = runCatching { JSONObject(json) }.getOrNull() ?: JSONObject()
                     postBridgeReply(replyProxy, id, true, parsedJson)
                 }
@@ -657,8 +680,9 @@ class GameWindowActivity : ComponentActivity() {
                 postBridgeReply(replyProxy, id, true, MediaLibraryManager.hasAudioPermission(this@GameWindowActivity))
             }
             "mediaRequestPermission" -> {
+                val perm = MediaLibraryManager.audioReadPermission()
                 if (id.isNotBlank()) pendingReplyProxies[id] = replyProxy
-                requestRuntimePermissionForJs(MediaLibraryManager.audioReadPermission(), id)
+                requestRuntimePermissionForJs(perm, id)
             }
             "mediaSetQueueAndPlay" -> {
                 val q = args.optString("queueJson", "")
@@ -1036,17 +1060,35 @@ class GameWindowActivity : ComponentActivity() {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) name = c.getString(0) ?: name
         }
+        val maxBytes = 12 * 1024 * 1024
+        var truncated = false
         val bytes = contentResolver.openInputStream(uri)?.use { input ->
-            val buf = ByteArray(4 * 1024 * 1024)
-            val read = input.read(buf)
-            if (read <= 0) ByteArray(0) else buf.copyOf(read)
+            val out = ByteArrayOutputStream()
+            val chunk = ByteArray(32 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(chunk)
+                if (n < 0) break
+                val allowed = minOf(n, maxBytes - total)
+                if (allowed > 0) {
+                    out.write(chunk, 0, allowed)
+                    total += allowed
+                }
+                if (total >= maxBytes) {
+                    truncated = true
+                    break
+                }
+            }
+            out.toByteArray()
         } ?: ByteArray(0)
         val isText = mime.startsWith("text/") || mime.contains("json") || mime.contains("xml") ||
-            name.endsWith(".txt", true) || name.endsWith(".json", true) || name.endsWith(".md", true) || name.endsWith(".csv", true)
+            name.endsWith(".txt", true) || name.endsWith(".json", true) || name.endsWith(".md", true) ||
+            name.endsWith(".csv", true) || name.endsWith(".svg", true)
         JSONObject()
             .put("name", name)
             .put("mime", mime)
             .put("size", bytes.size)
+            .put("truncated", truncated)
             .put("text", if (isText) String(bytes, Charsets.UTF_8) else JSONObject.NULL)
             .put("dataUrl", "data:${mime.ifBlank { "application/octet-stream" }};base64," + Base64.encodeToString(bytes, Base64.NO_WRAP))
     }.getOrNull()
@@ -1263,7 +1305,7 @@ class GameWindowActivity : ComponentActivity() {
             )
         }
         val notif = NotificationCompat.Builder(this, chId)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)
@@ -2479,6 +2521,7 @@ class GameWindowActivity : ComponentActivity() {
                                                     )
                                                 }
                                             }
+                                            projectLoader.tryServeAioMedia(request)?.let { return it }
                                             return super.shouldInterceptRequest(view, request)
                                         }
 
@@ -4112,8 +4155,56 @@ class GameWindowActivity : ComponentActivity() {
                 share: function(title, text) {
                   callNative('share', { title: String(title || ''), text: String(text || '') });
                 },
+                print: function(title) {
+                  return callNative('printDocument', { title: String(title || '') }).then(function(ok){ return !!ok; });
+                },
                 close: function() {
                   callNative('close', {});
+                }
+              };
+
+              function _dbKey(col) { return '__aio_db_' + String(col || 'items').replace(/[^a-zA-Z0-9_-]/g, '_'); }
+              aioApi.db = {
+                list: function(col) {
+                  var arr = aioApi.loadJson(_dbKey(col), []);
+                  return Array.isArray(arr) ? arr : [];
+                },
+                get: function(col, id) {
+                  var list = aioApi.db.list(col);
+                  var target = String(id || '');
+                  for (var i = 0; i < list.length; i++) {
+                    if (list[i] && String(list[i].id) === target) return list[i];
+                  }
+                  return null;
+                },
+                upsert: function(col, doc) {
+                  var list = aioApi.db.list(col).slice();
+                  var item = Object.assign({}, doc || {});
+                  if (!item.id) item.id = 'id_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+                  item.updatedAt = Date.now();
+                  var idx = -1;
+                  for (var i = 0; i < list.length; i++) {
+                    if (list[i] && String(list[i].id) === String(item.id)) { idx = i; break; }
+                  }
+                  if (idx >= 0) list[idx] = item; else list.unshift(item);
+                  aioApi.saveData(_dbKey(col), list);
+                  return item;
+                },
+                remove: function(col, id) {
+                  var list = aioApi.db.list(col);
+                  var target = String(id || '');
+                  var next = list.filter(function(x){ return !x || String(x.id) !== target; });
+                  aioApi.saveData(_dbKey(col), next);
+                  return next.length !== list.length;
+                },
+                replaceAll: function(col, items) {
+                  var arr = Array.isArray(items) ? items : [];
+                  aioApi.saveData(_dbKey(col), arr);
+                  return arr;
+                },
+                clear: function(col) {
+                  aioApi.removeData(_dbKey(col));
+                  return true;
                 }
               };
 
@@ -4257,9 +4348,28 @@ class GameWindowActivity : ComponentActivity() {
 
               aioApi.files = {
                 save: function(name, mime, content) {
+                  var cleanName = String(name || 'export.txt');
+                  var cleanMime = String(mime || 'text/plain');
+                  if (typeof Blob !== 'undefined' && (content instanceof Blob || content instanceof ArrayBuffer || ArrayBuffer.isView(content))) {
+                    var blob = (content instanceof Blob) ? content : new Blob([content], { type: cleanMime });
+                    return new Promise(function(resolve) {
+                      try {
+                        var fr = new FileReader();
+                        fr.onloadend = function() {
+                          callNative('filesSave', {
+                            filename: cleanName,
+                            mime: blob.type || cleanMime,
+                            content: String(fr.result || '')
+                          }).then(function(ok){ resolve(!!ok); });
+                        };
+                        fr.onerror = function() { resolve(false); };
+                        fr.readAsDataURL(blob);
+                      } catch(_) { resolve(false); }
+                    });
+                  }
                   return callNative('filesSave', {
-                    filename: String(name || 'export.txt'),
-                    mime: String(mime || 'text/plain'),
+                    filename: cleanName,
+                    mime: cleanMime,
                     content: String(content || '')
                   }).then(function(ok){ return !!ok; });
                 },

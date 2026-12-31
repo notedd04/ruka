@@ -105,15 +105,15 @@ enum class ProjectStorageBackend(
     ),
     DUSK_LOCAL(
         id = "dusk_local",
-        label = "Dusk On-Device (4 GB)",
-        shortLabel = "Dusk Local",
-        description = "Sparse expandable 4 GB Virtual OS workspace kept privately on your phone."
+        label = "Local Workspace",
+        shortLabel = "Local",
+        description = "Private on-device workspace saved on your phone with instant export and sharing."
     );
 
     companion object {
         fun fromId(raw: String?): ProjectStorageBackend {
             val clean = raw?.trim()?.lowercase().orEmpty()
-            return entries.firstOrNull { it.id == clean || it.name.equals(clean, true) } ?: GITHUB
+            return entries.firstOrNull { it.id == clean || it.name.equals(clean, true) } ?: DUSK_LOCAL
         }
     }
 }
@@ -121,18 +121,18 @@ enum class ProjectStorageBackend(
 enum class GeminiConnectionMode(val id: String, val label: String, val subtitle: String) {
     GEMINI_API(
         id = "gemini_api",
-        label = "Gemini API",
-        subtitle = "Official API key route"
+        label = "Gemini API key",
+        subtitle = "Use your own Google AI Studio key"
     ),
     GOOGLE_ACCOUNT(
         id = "google_account",
-        label = "Google account",
-        subtitle = "Existing Google sign-in route"
+        label = "Firebase AI (Default)",
+        subtitle = "Built-in Gemini with automatic failover — no key needed"
     ),
     WEB_SESSION(
         id = "web_session",
-        label = "Web session",
-        subtitle = "Direct signed-in Gemini web session"
+        label = "Web session (Advanced)",
+        subtitle = "Optional signed-in Gemini web session"
     );
 
     companion object {
@@ -193,7 +193,7 @@ data class AppPreferences(
     val voiceInputEngine: VoiceInputEngine = VoiceInputEngine.AUTO_LIVE_SPEECH,
     val voiceSpeechRate: Float = 1.0f,
     val voicePitch: Float = 1.0f,
-    val systemOverlayEnabled: Boolean = true,
+    val systemOverlayEnabled: Boolean = false,
     val extendedVisuals: Boolean = true,
     val selectedModelId: String = "gemini-4-hydrogen",
     val selectedProviderId: String = "gemini",
@@ -205,7 +205,7 @@ data class AppPreferences(
     val syncedSecretNamesCsv: String = "",
     val lastSecretSyncMillis: Long = 0L,
     val showUnstarredDrafts: Boolean = false,
-    val defaultStorageBackend: ProjectStorageBackend = ProjectStorageBackend.GITHUB,
+    val defaultStorageBackend: ProjectStorageBackend = ProjectStorageBackend.DUSK_LOCAL,
     val hasChosenProjectStorageBackend: Boolean = false,
     val geminiConnectionMode: GeminiConnectionMode = GeminiConnectionMode.GOOGLE_ACCOUNT,
     val webSessionLimitPolicy: WebSessionLimitPolicy = WebSessionLimitPolicy.ASK_ME,
@@ -221,23 +221,59 @@ class UserPreferencesStore(context: Context) {
     private val appContext = context.applicationContext
     private val isWorkerProcess = ProcessIdentity.isWorkerProcess(appContext)
     private val snapshotFile = File(appContext.filesDir, "aio_prefs_snapshot.json")
+    private val workerPatchFile = File(appContext.filesDir, "aio_worker_prefs_patch.json")
     private val store: DataStore<Preferences>? = if (isWorkerProcess) null else appContext.dataStore
 
     val preferences: Flow<AppPreferences> = if (store != null) {
         store.data.map { prefs ->
-            mapPreferences(prefs).also { writeSnapshot(it) }
+            val mapped = applyPendingWorkerPatch(mapPreferences(prefs))
+            writeSnapshot(mapped)
+            mapped
         }
     } else {
         flow {
             var lastModified = -1L
             while (true) {
-                val curMod = if (snapshotFile.exists()) snapshotFile.lastModified() else 0L
+                val curMod = (if (snapshotFile.exists()) snapshotFile.lastModified() else 0L) +
+                    (if (workerPatchFile.exists()) workerPatchFile.lastModified() else 0L)
                 if (curMod != lastModified) {
                     lastModified = curMod
-                    emit(readSnapshot())
+                    emit(applyPendingWorkerPatch(readSnapshot()))
                 }
                 delay(750L)
             }
+        }
+    }
+
+    private fun applyPendingWorkerPatch(base: AppPreferences): AppPreferences {
+        if (!workerPatchFile.exists()) return base
+        val patchedId = runCatching {
+            val obj = JSONObject(workerPatchFile.readText(Charsets.UTF_8))
+            if (obj.has("activeWebAccountId")) obj.optString("activeWebAccountId", "") else null
+        }.getOrNull() ?: return base
+        return base.copy(activeWebAccountId = patchedId)
+    }
+
+    suspend fun syncPendingWorkerUpdates() {
+        val activeStore = store ?: return
+        if (!workerPatchFile.exists()) return
+        val patchedId = runCatching {
+            val obj = JSONObject(workerPatchFile.readText(Charsets.UTF_8))
+            if (obj.has("activeWebAccountId")) obj.optString("activeWebAccountId", "") else null
+        }.getOrNull() ?: return
+        val updated = activeStore.edit { it[KEY_ACTIVE_WEB_ACCOUNT_ID] = patchedId }
+        runCatching { workerPatchFile.delete() }
+        writeSnapshot(mapPreferences(updated))
+    }
+
+    suspend fun resetAllForAccountDeletion() {
+        runCatching { workerPatchFile.delete() }
+        val activeStore = store
+        if (activeStore != null) {
+            val cleared = activeStore.edit { it.clear() }
+            writeSnapshot(mapPreferences(cleared))
+        } else {
+            runCatching { snapshotFile.delete() }
         }
     }
 
@@ -296,7 +332,7 @@ class UserPreferencesStore(context: Context) {
             voiceInputEngine = voiceInputEngine,
             voiceSpeechRate = (prefs[KEY_VOICE_RATE] ?: 1.0f).coerceIn(0.65f, 1.55f),
             voicePitch = (prefs[KEY_VOICE_PITCH] ?: 1.0f).coerceIn(0.70f, 1.35f),
-            systemOverlayEnabled = prefs[KEY_SYSTEM_OVERLAY] ?: true,
+            systemOverlayEnabled = prefs[KEY_SYSTEM_OVERLAY] ?: false,
             extendedVisuals = prefs[KEY_EXTENDED_VISUALS] ?: true,
             selectedModelId = if (storedProviderId == "gemini") {
                 com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(storedModelId)
@@ -328,21 +364,52 @@ class UserPreferencesStore(context: Context) {
     private fun writeSnapshot(appPrefs: AppPreferences) {
         runCatching {
             val json = JSONObject().apply {
+                put("themePreference", appPrefs.themePreference.name)
+                put("themeProfile", appPrefs.themeProfile.name)
+                put("iconCostume", appPrefs.iconCostume.name)
+                put("dynamicColor", appPrefs.dynamicColor)
+                put("useGoogleAvatarAccent", appPrefs.useGoogleAvatarAccent)
+                put("avatarAccentPrimaryArgb", appPrefs.avatarAccentPrimaryArgb)
+                put("avatarAccentSecondaryArgb", appPrefs.avatarAccentSecondaryArgb)
+                put("cachedGoogleUid", appPrefs.cachedGoogleUid)
+                put("cachedGoogleName", appPrefs.cachedGoogleName)
+                put("cachedGoogleEmail", appPrefs.cachedGoogleEmail)
+                put("cachedGoogleAvatarPath", appPrefs.cachedGoogleAvatarPath)
+                put("githubCodespacesUser", appPrefs.githubCodespacesUser)
+                put("hasSeenSignInPrompt", appPrefs.hasSeenSignInPrompt)
                 put("developerMode", appPrefs.developerMode)
                 put("autoApproveActions", appPrefs.autoApproveActions)
                 put("aioTier", appPrefs.aioTier.name)
+                put("requirePaidApproval", appPrefs.requirePaidApproval)
                 put("activeWorkspaceId", appPrefs.activeWorkspaceId)
                 put("remoteCompanionUrl", appPrefs.remoteCompanionUrl)
+                put("voiceNaturalnessMode", appPrefs.voiceNaturalnessMode.name)
+                put("geminiVoiceName", appPrefs.geminiVoiceName)
+                put("voiceInputEngine", appPrefs.voiceInputEngine.name)
+                put("voiceSpeechRate", appPrefs.voiceSpeechRate.toDouble())
+                put("voicePitch", appPrefs.voicePitch.toDouble())
+                put("systemOverlayEnabled", appPrefs.systemOverlayEnabled)
+                put("extendedVisuals", appPrefs.extendedVisuals)
                 put("selectedModelId", appPrefs.selectedModelId)
                 put("selectedProviderId", appPrefs.selectedProviderId)
-                put("defaultStorageBackend", appPrefs.defaultStorageBackend.id)
-                put("geminiConnectionMode", appPrefs.geminiConnectionMode.id)
-                put("webSessionLimitPolicy", appPrefs.webSessionLimitPolicy.id)
-                put("activeWebAccountId", appPrefs.activeWebAccountId)
-                put("allowPollinationsImageFallback", appPrefs.allowPollinationsImageFallback)
-                put("githubCodespacesUser", appPrefs.githubCodespacesUser)
+                put("unstarredRetentionDays", appPrefs.unstarredRetentionDays)
+                put("customWallpaperPrimaryArgb", appPrefs.customWallpaperPrimaryArgb)
+                put("customWallpaperSecondaryArgb", appPrefs.customWallpaperSecondaryArgb)
                 put("workspaceRepoFullName", appPrefs.workspaceRepoFullName)
                 put("workspaceBootstrapped", appPrefs.workspaceBootstrapped)
+                put("syncedSecretNamesCsv", appPrefs.syncedSecretNamesCsv)
+                put("lastSecretSyncMillis", appPrefs.lastSecretSyncMillis)
+                put("showUnstarredDrafts", appPrefs.showUnstarredDrafts)
+                put("defaultStorageBackend", appPrefs.defaultStorageBackend.id)
+                put("hasChosenProjectStorageBackend", appPrefs.hasChosenProjectStorageBackend)
+                put("geminiConnectionMode", appPrefs.geminiConnectionMode.id)
+                put("webSessionLimitPolicy", appPrefs.webSessionLimitPolicy.id)
+                put("mediaCacheLimitMb", appPrefs.mediaCacheLimitMb)
+                put("activeWebAccountId", appPrefs.activeWebAccountId)
+                put("reducedMotionEnabled", appPrefs.reducedMotionEnabled)
+                put("leftHandedTrayEnabled", appPrefs.leftHandedTrayEnabled)
+                put("developerFrameLoggerEnabled", appPrefs.developerFrameLoggerEnabled)
+                put("allowPollinationsImageFallback", appPrefs.allowPollinationsImageFallback)
             }
             AtomicDiskWriter.writeTextAtomically(snapshotFile, json.toString())
         }
@@ -352,24 +419,80 @@ class UserPreferencesStore(context: Context) {
         if (!snapshotFile.exists()) return AppPreferences()
         return runCatching {
             val obj = JSONObject(snapshotFile.readText(Charsets.UTF_8))
-            val tierName = obj.optString("aioTier", AioTier.HIGH.name)
-            val tier = AioTier.entries.firstOrNull { it.name == tierName } ?: AioTier.HIGH
+            val theme = ThemePreference.entries.firstOrNull {
+                it.name == obj.optString("themePreference", ThemePreference.SYSTEM.name)
+            } ?: ThemePreference.SYSTEM
+            val profile = ThemeProfile.entries.firstOrNull {
+                it.name == obj.optString("themeProfile", ThemeProfile.STONE_INDIGO.name)
+            } ?: ThemeProfile.STONE_INDIGO
+            val costume = IconCostume.entries.firstOrNull {
+                it.name == obj.optString("iconCostume", IconCostume.NEUMORPHIC_GLASS.name)
+            } ?: IconCostume.NEUMORPHIC_GLASS
+            val tier = AioTier.entries.firstOrNull {
+                it.name == obj.optString("aioTier", AioTier.HIGH.name)
+            } ?: AioTier.HIGH
+            val voiceMode = VoiceNaturalnessMode.entries.firstOrNull {
+                it.name == obj.optString("voiceNaturalnessMode", VoiceNaturalnessMode.AUTO_NEURAL_DEVICE.name)
+            } ?: VoiceNaturalnessMode.AUTO_NEURAL_DEVICE
+            val inputEngine = VoiceInputEngine.entries.firstOrNull {
+                it.name == obj.optString("voiceInputEngine", VoiceInputEngine.AUTO_LIVE_SPEECH.name)
+            } ?: VoiceInputEngine.AUTO_LIVE_SPEECH
+            val storedProviderId = obj.optString("selectedProviderId", "gemini").ifBlank { "gemini" }
+            val storedModelId = obj.optString("selectedModelId", "gemini-4-hydrogen").ifBlank { "gemini-4-hydrogen" }
+
             AppPreferences(
+                themePreference = theme,
+                themeProfile = profile,
+                iconCostume = costume,
+                dynamicColor = obj.optBoolean("dynamicColor", false),
+                useGoogleAvatarAccent = obj.optBoolean("useGoogleAvatarAccent", false),
+                avatarAccentPrimaryArgb = obj.optLong("avatarAccentPrimaryArgb", 0L),
+                avatarAccentSecondaryArgb = obj.optLong("avatarAccentSecondaryArgb", 0L),
+                cachedGoogleUid = obj.optString("cachedGoogleUid", ""),
+                cachedGoogleName = obj.optString("cachedGoogleName", ""),
+                cachedGoogleEmail = obj.optString("cachedGoogleEmail", ""),
+                cachedGoogleAvatarPath = obj.optString("cachedGoogleAvatarPath", ""),
+                githubCodespacesUser = obj.optString("githubCodespacesUser", ""),
+                hasSeenSignInPrompt = obj.optBoolean("hasSeenSignInPrompt", false),
                 developerMode = obj.optBoolean("developerMode", false),
                 autoApproveActions = obj.optBoolean("autoApproveActions", false),
                 aioTier = tier,
+                requirePaidApproval = obj.optBoolean("requirePaidApproval", true),
                 activeWorkspaceId = obj.optString("activeWorkspaceId", "ws_aio_dev"),
                 remoteCompanionUrl = obj.optString("remoteCompanionUrl", ""),
-                selectedModelId = obj.optString("selectedModelId", "gemini-4-hydrogen"),
-                selectedProviderId = obj.optString("selectedProviderId", "gemini"),
+                voiceNaturalnessMode = voiceMode,
+                geminiVoiceName = com.example.ai.GeminiFirebaseAdapter.normalizeGeminiVoiceName(
+                    obj.optString("geminiVoiceName", com.example.ai.GeminiFirebaseAdapter.DEFAULT_GEMINI_VOICE)
+                ),
+                voiceInputEngine = inputEngine,
+                voiceSpeechRate = obj.optDouble("voiceSpeechRate", 1.0).toFloat().coerceIn(0.65f, 1.55f),
+                voicePitch = obj.optDouble("voicePitch", 1.0).toFloat().coerceIn(0.70f, 1.35f),
+                systemOverlayEnabled = obj.optBoolean("systemOverlayEnabled", false),
+                extendedVisuals = obj.optBoolean("extendedVisuals", true),
+                selectedModelId = if (storedProviderId == "gemini") {
+                    com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(storedModelId)
+                } else {
+                    storedModelId
+                },
+                selectedProviderId = storedProviderId,
+                unstarredRetentionDays = obj.optInt("unstarredRetentionDays", 14).coerceIn(0, 90),
+                customWallpaperPrimaryArgb = obj.optLong("customWallpaperPrimaryArgb", 0L),
+                customWallpaperSecondaryArgb = obj.optLong("customWallpaperSecondaryArgb", 0L),
+                workspaceRepoFullName = obj.optString("workspaceRepoFullName", ""),
+                workspaceBootstrapped = obj.optBoolean("workspaceBootstrapped", false),
+                syncedSecretNamesCsv = obj.optString("syncedSecretNamesCsv", ""),
+                lastSecretSyncMillis = obj.optLong("lastSecretSyncMillis", 0L),
+                showUnstarredDrafts = obj.optBoolean("showUnstarredDrafts", false),
                 defaultStorageBackend = ProjectStorageBackend.fromId(obj.optString("defaultStorageBackend")),
+                hasChosenProjectStorageBackend = obj.optBoolean("hasChosenProjectStorageBackend", false),
                 geminiConnectionMode = GeminiConnectionMode.fromId(obj.optString("geminiConnectionMode")),
                 webSessionLimitPolicy = WebSessionLimitPolicy.fromId(obj.optString("webSessionLimitPolicy")),
+                mediaCacheLimitMb = obj.optInt("mediaCacheLimitMb", 64).coerceIn(16, 512),
                 activeWebAccountId = obj.optString("activeWebAccountId", ""),
-                allowPollinationsImageFallback = obj.optBoolean("allowPollinationsImageFallback", false),
-                githubCodespacesUser = obj.optString("githubCodespacesUser", ""),
-                workspaceRepoFullName = obj.optString("workspaceRepoFullName", ""),
-                workspaceBootstrapped = obj.optBoolean("workspaceBootstrapped", false)
+                reducedMotionEnabled = obj.optBoolean("reducedMotionEnabled", false),
+                leftHandedTrayEnabled = obj.optBoolean("leftHandedTrayEnabled", false),
+                developerFrameLoggerEnabled = obj.optBoolean("developerFrameLoggerEnabled", false),
+                allowPollinationsImageFallback = obj.optBoolean("allowPollinationsImageFallback", false)
             )
         }.getOrDefault(AppPreferences())
     }
@@ -377,7 +500,7 @@ class UserPreferencesStore(context: Context) {
     private suspend inline fun editStore(crossinline block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
         val activeStore = store ?: return
         val updated = activeStore.edit { block(it) }
-        writeSnapshot(mapPreferences(updated))
+        writeSnapshot(applyPendingWorkerPatch(mapPreferences(updated)))
     }
 
     suspend fun setTheme(theme: ThemePreference) {
@@ -575,7 +698,18 @@ class UserPreferencesStore(context: Context) {
     }
 
     suspend fun setActiveWebAccountId(accountId: String) {
-        editStore { it[KEY_ACTIVE_WEB_ACCOUNT_ID] = accountId.trim() }
+        val clean = accountId.trim()
+        if (store != null) {
+            runCatching { workerPatchFile.delete() }
+            editStore { it[KEY_ACTIVE_WEB_ACCOUNT_ID] = clean }
+        } else {
+            runCatching {
+                val patch = JSONObject().put("activeWebAccountId", clean)
+                AtomicDiskWriter.writeTextAtomically(workerPatchFile, patch.toString())
+                val updatedSnap = readSnapshot().copy(activeWebAccountId = clean)
+                writeSnapshot(updatedSnap)
+            }
+        }
     }
 
     suspend fun setReducedMotionEnabled(enabled: Boolean) {

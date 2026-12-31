@@ -45,11 +45,14 @@ import com.example.ui.components.serializeMessageExtrasJson
 import com.example.voice.DeviceIntentRouter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -199,7 +202,8 @@ class AiTurnEngine(
         val finalModel: CatalogModel? = null,
         val finalAdapter: ProviderAdapter? = null,
         val updatedSystemPrompt: String? = null,
-        val mediaItems: List<GeminiMediaItem> = emptyList()
+        val mediaItems: List<GeminiMediaItem> = emptyList(),
+        val stopReason: String = ""
     )
 
     private fun mergeMediaItems(
@@ -457,27 +461,45 @@ class AiTurnEngine(
             val isPlanRun = false
             val isApprovedPlanRun = request.isApprovedPlanOverride
             val activeConvEntity = runCatching { container.database.conversationDao().getById(convId) }.getOrNull()
-            val projectId = request.projectId.takeIf { it.isNotBlank() }
-                ?: activeConvEntity?.boundProjectId?.takeIf { it.isNotBlank() }
-                ?: run {
-                    val generatedId = "proj_${convId.takeLast(10).replace(Regex("[^A-Za-z0-9_-]"), "_")}"
-                    if (activeConvEntity != null) {
-                        runCatching {
-                            container.database.conversationDao().upsert(activeConvEntity.copy(boundProjectId = generatedId))
-                        }
-                    }
-                    generatedId
-                }
-
-            val vfsManifest = runCatching { container.aioSandboxVfs.readManifest(projectId) }.getOrNull()
-            val vfsFiles = runCatching { container.aioSandboxVfs.readTextFilesForCompile(projectId) }.getOrDefault(emptyMap())
-            val existingCachedFiles = runCatching { container.projectFileCacheRepository.listProjectFiles(projectId) }.getOrDefault(emptyList())
-            val hasVfsProjectFiles = vfsFiles.keys.any { !it.startsWith("docs/") && it != "project.aio" } ||
-                existingCachedFiles.any { !it.path.startsWith("docs/") && !it.path.startsWith("artifacts/") } ||
-                (vfsManifest != null && vfsManifest.patchCount > 0)
-
             val hasAttachedSource = attachments.any { (it.textSnippet?.length ?: 0) >= 120 } || resolvedPastedArtifacts.isNotEmpty()
             val hasInThreadCreation = CreationSourceTracker.findLatestInHistory(rawHistory) != null
+            val prefersSingleShotPrompt = WorkModeResolver.prefersSingleShotCreation(latestUserMsg)
+            val preliminaryIntent = CreationSourceTracker.classifyPromptIntent(
+                prompt = latestUserMsg,
+                hasInThreadCreation = hasInThreadCreation,
+                hasExplicitSourceAttachment = hasAttachedSource
+            )
+            val isFreshSingleShotRequest = prefersSingleShotPrompt &&
+                !hasAttachedSource &&
+                !isApprovedPlanRun &&
+                request.projectId.isBlank() &&
+                preliminaryIntent == PromptIntent.CREATE_NEW
+
+            val projectId = request.projectId.takeIf { it.isNotBlank() }
+                ?: if (isFreshSingleShotRequest) {
+                    "proj_ss_${convId.takeLast(6).replace(Regex("[^A-Za-z0-9_-]"), "_")}_${UUID.randomUUID().toString().take(6)}"
+                } else {
+                    activeConvEntity?.boundProjectId?.takeIf { it.isNotBlank() }
+                        ?: run {
+                            val generatedId = "proj_${convId.takeLast(10).replace(Regex("[^A-Za-z0-9_-]"), "_")}"
+                            if (activeConvEntity != null) {
+                                runCatching {
+                                    container.database.conversationDao().upsert(activeConvEntity.copy(boundProjectId = generatedId))
+                                }
+                            }
+                            generatedId
+                        }
+                }
+
+            val vfsManifest = if (isFreshSingleShotRequest) null else runCatching { container.aioSandboxVfs.readManifest(projectId) }.getOrNull()
+            val vfsFiles = if (isFreshSingleShotRequest) emptyMap() else runCatching { container.aioSandboxVfs.readTextFilesForCompile(projectId) }.getOrDefault(emptyMap())
+            val existingCachedFiles = if (isFreshSingleShotRequest) emptyList() else runCatching { container.projectFileCacheRepository.listProjectFiles(projectId) }.getOrDefault(emptyList())
+            val hasVfsProjectFiles = !isFreshSingleShotRequest && (
+                vfsFiles.keys.any { !it.startsWith("docs/") && it != "project.aio" } ||
+                    existingCachedFiles.any { !it.path.startsWith("docs/") && !it.path.startsWith("artifacts/") } ||
+                    (vfsManifest != null && vfsManifest.patchCount > 0)
+                )
+
             val rawPromptIntent = CreationSourceTracker.classifyPromptIntent(
                 prompt = latestUserMsg,
                 hasInThreadCreation = hasInThreadCreation || hasVfsProjectFiles,
@@ -505,7 +527,6 @@ class AiTurnEngine(
                 rawPromptIntent
             }
 
-            val prefersSingleShotPrompt = WorkModeResolver.prefersSingleShotCreation(latestUserMsg)
             val prefersSingleShotNew = prefersSingleShotPrompt &&
                 !hasAttachedSource &&
                 rawPromptIntent == PromptIntent.CREATE_NEW &&
@@ -622,7 +643,13 @@ class AiTurnEngine(
             } else null
 
             val stagedWorkflowInstruction = if (detectedCategory != null && !isPlanRun && !isApprovedPlanRun) {
-                AioStagedCreationEngine.buildStageReasoningPrompt(latestUserMsg, detectedCategory)
+                val isWorkspaceModeForStaging = !prefersSingleShotPrompt &&
+                    (shouldBindMultiFileWorkspace || hasVfsProjectFiles || hasCachedActiveTarget)
+                AioStagedCreationEngine.buildStageReasoningPrompt(
+                    prompt = latestUserMsg,
+                    category = detectedCategory,
+                    isWorkspaceMode = isWorkspaceModeForStaging
+                )
             } else ""
 
             val needsDiagnostics = DeviceActionHelper.needsDiagnosticsContext(latestUserMsg)
@@ -741,24 +768,52 @@ class AiTurnEngine(
 
             val searchResults = mutableListOf<WebSearchResult>()
             val fetchedPages = mutableListOf<WebPageExtract>()
+            val failedLinks = mutableListOf<WebFetchOutcome>()
             if (runClientSearch) {
                 callbacks.onStatus("Searching live web…")
-                searchResults += WebResearchClient.searchWeb(latestUserMsg, maxResults = 5)
+                searchResults += withTimeoutOrNull(4_500L) {
+                    WebResearchClient.searchWeb(latestUserMsg, maxResults = 5)
+                }.orEmpty()
             }
-            if (toolCaps.isOnline) {
-                for (url in explicitUrls.take(2)) {
-                    callbacks.onStatus("Reading link…")
-                    WebResearchClient.fetchAndReadUrl(url, maxChars = 4_000)?.let { fetchedPages += it }
+            if (toolCaps.isOnline && explicitUrls.isNotEmpty()) {
+                callbacks.onStatus("Reading link…")
+                val targetUrls = explicitUrls.take(2)
+                val outcomes = withTimeoutOrNull(5_000L) {
+                    coroutineScope {
+                        targetUrls.map { url ->
+                            async { WebResearchClient.fetchUrlDetailed(url, maxChars = 4_000) }
+                        }.awaitAll()
+                    }
                 }
-                if (explicitUrls.isEmpty() && searchResults.isNotEmpty() && !ProgressiveContextReader.isLowContextModel(activeModel)) {
-                    WebResearchClient.fetchAndReadUrl(searchResults.first().url, maxChars = 2_800)?.let { fetchedPages += it }
+                if (outcomes == null) {
+                    targetUrls.forEach { u ->
+                        failedLinks += WebFetchOutcome(
+                            url = u,
+                            failureReason = "Timed out while reading link before response stream."
+                        )
+                    }
+                    callbacks.onNotice("Could not read link quickly — continuing stream.")
+                } else {
+                    outcomes.forEach { out ->
+                        val ext = out.extract
+                        if (ext != null) fetchedPages += ext else failedLinks += out
+                    }
+                    if (fetchedPages.isEmpty() && failedLinks.isNotEmpty()) {
+                        callbacks.onNotice("Could not read link (${failedLinks.first().failureReason ?: "blocked"}). Continuing…")
+                    }
                 }
+            } else if (toolCaps.isOnline && explicitUrls.isEmpty() && searchResults.isNotEmpty() && !ProgressiveContextReader.isLowContextModel(activeModel)) {
+                callbacks.onStatus("Reading source…")
+                withTimeoutOrNull(3_200L) {
+                    WebResearchClient.fetchUrlDetailed(searchResults.first().url, maxChars = 2_800).extract
+                }?.let { fetchedPages += it }
             }
             callbacks.onStatus(null)
             val (webContextBlock, webCites) = WebResearchClient.formatResearchContext(
                 searchResults = searchResults,
                 pages = fetchedPages,
-                maxTotalChars = if (ProgressiveContextReader.isLowContextModel(activeModel)) 2_400 else 5_500
+                maxTotalChars = if (ProgressiveContextReader.isLowContextModel(activeModel)) 2_400 else 5_500,
+                failedLinks = failedLinks
             )
             var citations: List<GroundingCitation> = webCites
 
@@ -847,7 +902,8 @@ class AiTurnEngine(
                         messages = rawHistory,
                         systemPrompt = systemPrompt,
                         model = activeModel,
-                        maxRecentTurns = 6
+                        maxRecentTurns = 6,
+                        allowWorkspaceHints = promptCtx.toolProfile == AioToolProfile.WORKSPACE
                     )
                     requestTurns = appendSupplementalTurn(compacted.turns, if (isCreationRequest) null else activeCreation, webContextBlock)
                     if (devMode && compacted.summarizedTurnCount > 0) {
@@ -869,7 +925,8 @@ class AiTurnEngine(
                     systemPrompt = systemPrompt,
                     model = activeModel,
                     maxRecentTurns = 8,
-                    preserveLatestCreationSource = true
+                    preserveLatestCreationSource = true,
+                    allowWorkspaceHints = promptCtx.toolProfile == AioToolProfile.WORKSPACE
                 )
                 requestTurns = compacted.turns
                 if (devMode && compacted.summarizedTurnCount > 0) {
@@ -1214,7 +1271,8 @@ class AiTurnEngine(
                         messages = rawHistory,
                         systemPrompt = systemPrompt,
                         model = recoveryModel,
-                        maxRecentTurns = if (ProgressiveContextReader.isLowContextModel(recoveryModel)) 4 else 8
+                        maxRecentTurns = if (ProgressiveContextReader.isLowContextModel(recoveryModel)) 4 else 8,
+                        allowWorkspaceHints = promptCtx.toolProfile == AioToolProfile.WORKSPACE
                     )
                     val recTurns = appendSupplementalTurn(recCompacted.turns, if (hasCachedActiveTarget) null else activeCreation, webContextBlock)
                     val recRes = runSingleStreamPass(
@@ -1267,6 +1325,7 @@ class AiTurnEngine(
                     initialToolCalls = activeToolCalls,
                     initialReasoningBlocks = lastPassResult.reasoningBlocks,
                     initialMediaItems = collectedMediaItems,
+                    initialStopReason = lastPassResult.stopReason,
                     requestTurns = requestTurns,
                     activeModel = activeModel,
                     activeAdapter = activeAdapter,
@@ -1359,6 +1418,7 @@ class AiTurnEngine(
                     connMode = geminiConnMode,
                     defaultWorkspaceId = activeWorkspaceId,
                     searchGroundingEnabled = request.searchGroundingEnabled,
+                    initialStopReason = loopOutcome.stopReason,
                     callbacks = callbacks
                 )
                 return StepTurnOutcome(
@@ -1665,7 +1725,12 @@ class AiTurnEngine(
                                 taskIntent = if (isExplicitPlanMode) "plan" else if (isCreationRequest) "coding" else "chat",
                                 conversationId = convId,
                                 toolsSchemaJson = if (allowTools) toolsSchemaString else null,
-                                isExplicitPlanMode = isExplicitPlanMode
+                                isExplicitPlanMode = isExplicitPlanMode,
+                                maxOutputTokens = ConversationContextCompactor.recommendedMaxOutputTokens(
+                                    model = targetModel,
+                                    estimatedInputTokens = ConversationContextCompactor.estimateTokens(targetSystemPrompt) +
+                                        turns.sumOf { ConversationContextCompactor.estimateTokens(it.content) + 6 }
+                                )
                             )
                         ).collect { event ->
                             when (event) {
@@ -1966,6 +2031,7 @@ class AiTurnEngine(
         connectedProviders: Set<ProviderId> = emptySet(),
         triedModelKeys: MutableSet<String> = mutableSetOf("${activeModel.providerId.id}:${activeModel.id}"),
         turnCheckpointId: String = "",
+        initialStopReason: String = "",
         callbacks: AiTurnCallbacks,
         rebuildSystemPrompt: ((CatalogModel) -> String)? = null
     ): AgenticLoopOutcome {
@@ -1979,6 +2045,7 @@ class AiTurnEngine(
         var currentLoopAdapter = activeAdapter
         var currentLoopSystemPrompt = systemPrompt
         var loopSwitchNotice = ""
+        var latestStopReason = initialStopReason
 
         val executedToolSignatures = hashSetOf<String>()
         val readLocalSourceSignatures = hashSetOf<String>()
@@ -2180,6 +2247,9 @@ class AiTurnEngine(
                             reasoningAcc.append(recovered.reasoning.trim())
                             lastReasoningText = reasoningAcc.toString().trim()
                             pushStreamSnapshot(callbacks)
+                        }
+                        if (recovered.stopReason.isNotBlank()) {
+                            latestStopReason = recovered.stopReason
                         }
                         if (recovered.text.isNotBlank() || recovered.toolCalls.isNotEmpty()) {
                             finalContent = recovered.text
@@ -2869,6 +2939,7 @@ class AiTurnEngine(
                     )
                 }
                 currentReasoningBlocks = grounded.reasoningBlocks
+                if (grounded.stopReason.isNotBlank()) latestStopReason = grounded.stopReason
                 citations = mergeCitations(citations, grounded.citations)
                 mergeMediaItems(aggregatedMediaItems, grounded.mediaItems)
                 if (grounded.text.isNotBlank() || grounded.toolCalls.isNotEmpty() || grounded.mediaItems.isNotEmpty()) {
@@ -2978,7 +3049,8 @@ class AiTurnEngine(
             finalModel = currentLoopModel,
             finalAdapter = currentLoopAdapter,
             updatedSystemPrompt = currentLoopSystemPrompt,
-            mediaItems = aggregatedMediaItems.distinctBy { "${it.id}::${it.url}" }
+            mediaItems = aggregatedMediaItems.distinctBy { "${it.id}::${it.url}" },
+            stopReason = latestStopReason
         )
     }
 
@@ -3071,6 +3143,7 @@ class AiTurnEngine(
         connMode: GeminiConnectionMode = GeminiConnectionMode.GOOGLE_ACCOUNT,
         defaultWorkspaceId: String = "ws_aio_dev",
         searchGroundingEnabled: Boolean = false,
+        initialStopReason: String = "",
         callbacks: AiTurnCallbacks
     ) {
         var finalContent = initialFinalContent
@@ -3229,7 +3302,8 @@ class AiTurnEngine(
         val brokenCreation = initialCreations.firstOrNull { creation ->
             creation.project.repairPrompt != null || creation.isTruncatedFence
         }
-        if (brokenCreation != null && (userAskedForReview || brokenCreation.isTruncatedFence)) {
+        val hitTokenCeiling = initialStopReason.lowercase() in setOf("max_tokens", "length", "max_token", "max_output_tokens")
+        if (brokenCreation != null && (userAskedForReview || brokenCreation.isTruncatedFence || hitTokenCeiling)) {
             callbacks.onRoadmapProgress("Repairing syntax issues", "CHECK", 94)
             val originalErrors = CreationLibraryHelper.errorCount(brokenCreation)
             val healPrompt = brokenCreation.project.repairPrompt ?: buildString {
@@ -3252,7 +3326,11 @@ class AiTurnEngine(
                             systemPrompt = "You are a precise code repair engineer. Fix every syntax, bracket, truncation, and missing DOM ID error. Return one complete runnable creation fence.",
                             enableSearchGrounding = false,
                             enableHighThinking = false,
-                            allowPaidFallback = false
+                            allowPaidFallback = false,
+                            maxOutputTokens = ConversationContextCompactor.recommendedMaxOutputTokens(
+                                model = activeModel,
+                                estimatedInputTokens = ConversationContextCompactor.estimateTokens(healPrompt) + 128
+                            )
                         )
                     ).collect { ev ->
                         when (ev) {
@@ -3380,7 +3458,11 @@ class AiTurnEngine(
                             attachments = visualAttachments,
                             enableSearchGrounding = false,
                             enableHighThinking = false,
-                            allowPaidFallback = false
+                            allowPaidFallback = false,
+                            maxOutputTokens = ConversationContextCompactor.recommendedMaxOutputTokens(
+                                model = activeModel,
+                                estimatedInputTokens = ConversationContextCompactor.estimateTokens(visualRepairPrompt) + 256
+                            )
                         )
                     ).collect { ev ->
                         when (ev) {

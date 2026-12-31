@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">AIO Mobile</string>
-    <string name="tagline_intelligence_workstation">Engineering Studio for Systems &amp; Multi-File Artifacts</string>
-    <string name="aio_clarity_notice">An editorial engineering workbench for complex multi-file software, WebGL systems, and verifiable artifacts.</string>
+    <string name="tagline_intelligence_workstation">AI Chat &amp; Interactive Projects Studio</string>
+    <string name="aio_clarity_notice">Chat with AI, build interactive apps and games, and export verified APKs right from your phone.</string>
     <string name="cd_aio_banner">AIO emblem</string>
     <string name="cd_open_drawer">Open navigation drawer</string>
     <string name="cd_pick_model">Select model tier</string>
@@ -33,7 +33,7 @@
     <string name="offline_tool_blocked">Reconnect to internet to run this cloud action.</string>
     <string name="remote_compute_title">Cloud Workspace &amp; Codespaces</string>
     <string name="onboarding_signin_headline">Welcome to AIO</string>
-    <string name="onboarding_signin_subtitle">A quiet, serious studio for software architecture, WebGL engines, and multi-file project execution.</string>
+    <string name="onboarding_signin_subtitle">Chat with AI, create interactive apps and games, and save or share verified APKs from your phone.</string>
     <string name="onboarding_signin_cta">Continue with Google</string>
     <string name="onboarding_signin_local">Continue without signing in</string>
     <string name="chat_signin_pill">Sign in</string>
@@ -68,19 +68,18 @@
     <string name="composer_toggle_search">Search</string>
     <string name="composer_toggle_think">Think</string>
     <string name="composer_attach_title">Add to context</string>
-    <string name="composer_open_dusk">Dusk OS</string>
+    <string name="composer_open_dusk">Local Workspace</string>
     <string name="plan_proposal_badge">PLAN READY</string>
     <string name="plan_proposal_revise_cta">Revise Plan</string>
     <string name="plan_proposal_revise_hint">Describe what to change in this plan…</string>
     <string name="storage_picker_title">Choose where new projects live</string>
-    <string name="storage_picker_subtitle">Pick your default destination. GitHub is recommended for full multi-file Android builds and free APK CI.</string>
-    <string name="storage_picker_github_desc">Push Clean Architecture source and build Android APKs via GitHub Actions (Recommended)</string>
+    <string name="storage_picker_subtitle">Local Workspace is ready right away. Connect GitHub or Google Drive anytime under Advanced.</string>
+    <string name="storage_picker_github_desc">Push source code and build Android APKs via GitHub Actions</string>
     <string name="storage_picker_drive_desc">Sync project workspaces incrementally to your personal Google Drive</string>
-    <string name="storage_picker_dusk_desc">Store exclusively inside the 4 GB Dusk Virtual OS container on this device</string>
-    <string name="dusk_settings_title">Dusk 4 GB Virtual OS &amp; Storage</string>
-    <string name="dusk_settings_subtitle">Manage your sparse expandable workspace container, default project destination, and interactive Dusk terminal.</string>
-    <string name="dusk_open_workspace_cta">Open Dusk Terminal &amp; Explorer</string>
-    <string name="dusk_open_file_badge">Open in Dusk</string>
+    <string name="storage_picker_dusk_desc">Store privately inside your on-device Local Workspace (Recommended)</string>
+    <string name="dusk_settings_title">Local Workspace &amp; Storage</string>
+    <string name="dusk_settings_subtitle">Manage your private on-device project storage, default save destination, and terminal tools.</string>
+    <string name="dusk_open_workspace_cta">Open Workspace Files &amp; Terminal</string>
+    <string name="dusk_open_file_badge">Open in Workspace</string>
     <string name="gemini_continue_on_site">Continue on Gemini</string>
-    <string name="default_web_client_id">1022403651897-placeholder.apps.googleusercontent.com</string>
 </resources>

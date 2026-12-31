@@ -274,12 +274,14 @@ class AioToolExecutor(
 
             "read_url" -> {
                 val url = args.optString("url").trim()
-                val page = WebResearchClient.fetchAndReadUrl(url, maxChars = 3_800)
+                val outcome = WebResearchClient.fetchUrlDetailed(url, maxChars = 3_800)
+                val page = outcome.extract
                 if (page == null) {
+                    val reason = outcome.failureReason ?: "Failed to fetch or blocked."
                     ToolExecResult(
                         success = false,
-                        summary = "Could not read $url",
-                        outputForModel = "[READ_URL $url]: Failed to fetch or blocked."
+                        summary = "Could not read ${outcome.url.ifBlank { url }}",
+                        outputForModel = "[FETCH_FAILED ${outcome.url.ifBlank { url }}]: $reason"
                     )
                 } else {
                     ToolExecResult(
@@ -2164,7 +2166,7 @@ class AioToolExecutor(
                             ToolExecResult(
                                 success = true,
                                 summary = "Generated image via $usedProvider ($usedModelId)",
-                                outputForModel = "[GENERATE_IMAGE SUCCESS provider=$usedProvider model=$usedModelId path=${file.absolutePath}]: Verified visual output (${verifiedBitmap.width}x${verifiedBitmap.height}) for \"$prompt\".",
+                                outputForModel = "[GENERATE_IMAGE SUCCESS provider=$usedProvider model=$usedModelId path=${file.absolutePath} webviewUrl=https://aio.ark.local/aio-media/${file.name}]: Verified visual output (${verifiedBitmap.width}x${verifiedBitmap.height}) for \"$prompt\". Use markdown `![Artwork](aio-media://${file.absolutePath})` in chat or `https://aio.ark.local/aio-media/${file.name}` inside WebView HTML/Three.js.",
                                 mediaPaths = listOf(file.absolutePath)
                             )
                         } else {
@@ -2245,7 +2247,7 @@ class AioToolExecutor(
                         ToolExecResult(
                             success = true,
                             summary = fallbackNote,
-                            outputForModel = "[GENERATE_VOICE_AUDIO SUCCESS engine=$engineName voice=$actualVoice path=${outFile.absolutePath}]: $fallbackNote (${outFile.length()} bytes).",
+                            outputForModel = "[GENERATE_VOICE_AUDIO SUCCESS engine=$engineName voice=$actualVoice path=${outFile.absolutePath} webviewUrl=https://aio.ark.local/aio-media/${outFile.name}]: $fallbackNote (${outFile.length()} bytes). Use `[Voice](aio-audio://${outFile.absolutePath})` in chat or `https://aio.ark.local/aio-media/${outFile.name}` in WebView `<audio>`.",
                             audioPaths = listOf(outFile.absolutePath)
                         )
                     } else {
@@ -2312,7 +2314,7 @@ class AioToolExecutor(
                     ToolExecResult(
                         success = true,
                         summary = "Synthesized procedural WAV ($bpm BPM $style, offline synth)",
-                        outputForModel = "[GENERATE_MUSIC_TRACK SUCCESS engine=procedural_synth_wav path=${synthesized.absolutePath} title=\"$title\" bpm=$bpm style=$style key=$key]: Verified playable offline procedural WAV loop ready (AioSongSynthesizer procedural synth, not cloud AI music).",
+                        outputForModel = "[GENERATE_MUSIC_TRACK SUCCESS engine=procedural_synth_wav path=${synthesized.absolutePath} webviewUrl=https://aio.ark.local/aio-media/${synthesized.name} title=\"$title\" bpm=$bpm style=$style key=$key]: Verified playable offline procedural WAV loop ready (AioSongSynthesizer procedural synth, not cloud AI music). Embed via `[${title}](aio-audio://${synthesized.absolutePath})` or `https://aio.ark.local/aio-media/${synthesized.name}`.",
                         audioPaths = listOf(synthesized.absolutePath)
                     )
                 } else {

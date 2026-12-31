@@ -105,7 +105,6 @@ fun SettingsScreen(
     remoteComputeState: RemoteComputeState = RemoteComputeState(),
     voiceLabel: String = "Device Neural",
     availableVoices: List<NaturalVoiceOption> = emptyList(),
-    canDrawSystemOverlay: Boolean = false,
     onSetTheme: (ThemePreference) -> Unit,
     onSetThemeProfile: (ThemeProfile) -> Unit,
     onSetIconCostume: (IconCostume) -> Unit = {},
@@ -149,9 +148,8 @@ fun SettingsScreen(
     onSetVoiceTuning: (Float, Float) -> Unit = { _, _ -> },
     onAuditionVoice: () -> Unit = {},
     voiceTestStatus: String? = null,
-    onSetSystemOverlayEnabled: (Boolean) -> Unit = {},
-    onOpenOverlayPermission: () -> Unit = {},
     onLoadDeviceVoices: () -> Unit = {},
+    onDeleteAccountAndData: suspend () -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
     onReplayIntro: () -> Unit = {},
     selectedModelId: String = "gemini-4-hydrogen",
     selectedProviderId: ProviderId = ProviderId.GEMINI,
@@ -203,7 +201,7 @@ fun SettingsScreen(
     val geminiConnectionBadge = remember(preferences.geminiConnectionMode, webAccounts, preferences.activeWebAccountId) {
         when (preferences.geminiConnectionMode) {
             GeminiConnectionMode.GEMINI_API -> "API"
-            GeminiConnectionMode.GOOGLE_ACCOUNT -> "Google"
+            GeminiConnectionMode.GOOGLE_ACCOUNT -> "Firebase AI"
             GeminiConnectionMode.WEB_SESSION -> {
                 val acct = webAccounts.firstOrNull { it.id == preferences.activeWebAccountId } ?: webAccounts.firstOrNull()
                 when {
@@ -275,6 +273,7 @@ fun SettingsScreen(
                     onSetTheme = onSetTheme,
                     onSetDeveloperMode = onSetDeveloperMode,
                     onSignOutConfirmed = onSignOutClearCache,
+                    onDeleteAccountConfirmed = onDeleteAccountAndData,
                     modifier = Modifier
                         .weight(1f)
                         .align(Alignment.CenterHorizontally)

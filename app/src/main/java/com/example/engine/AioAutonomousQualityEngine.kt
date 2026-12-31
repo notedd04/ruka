@@ -27,12 +27,24 @@ object AioAutonomousQualityEngine {
         """<script[\s\S]*?</script>|<style[\s\S]*?</style>|<!--[\s\S]*?-->""",
         RegexOption.IGNORE_CASE
     )
+    private val SVG_BLOCK_REGEX = Regex("""<svg\b[\s\S]*?</svg>""", RegexOption.IGNORE_CASE)
     private val HTML_EMOJI_ENTITY_REGEX = Regex("""&#(?:x1f[0-9a-f]{3}|12[789]\d{3}|97\d{2}|98\d{2}|99\d{2});""", RegexOption.IGNORE_CASE)
     private val INLINE_HANDLER_REGEX = Regex("""\bon(?:click|change|input|submit|pointerdown|touchstart)\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+    private val EXEMPT_NOTATION_CODEPOINTS = setOf(
+        0x2605, 0x2606, // ★ ☆
+        0x2660, 0x2661, 0x2662, 0x2663, 0x2664, 0x2665, 0x2666, 0x2667, // ♠ ♡ ♢ ♣ ♤ ♥ ♦ ♧
+        0x2669, 0x266A, 0x266B, 0x266C, 0x266D, 0x266E, 0x266F, // ♩ ♪ ♫ ♬ ♭ ♮ ♯
+        0x2610, 0x2611, 0x2612, // ☐ ☑ ☒
+        0x2680, 0x2681, 0x2682, 0x2683, 0x2684, 0x2685, // ⚀..⚅
+        0x2713, 0x2714, 0x2715, 0x2716, 0x2717, 0x2718, // ✓ ✔ ✕ ✖ ✗ ✘
+        0x2726, 0x2727, 0x2736 // ✦ ✧ ✶
+    )
 
     /** Detects Unicode emoji glyphs rendered in interactive controls, HUD labels, or visible copy. */
     fun detectUiEmojis(htmlContent: String): List<String> {
-        val visibleHtml = htmlContent.replace(SCRIPT_STYLE_REGEX, " ")
+        val visibleHtml = htmlContent
+            .replace(SCRIPT_STYLE_REGEX, " ")
+            .replace(SVG_BLOCK_REGEX, " ")
         val found = LinkedHashSet<String>()
 
         // Check numeric HTML emoji entities
@@ -56,6 +68,8 @@ object AioAutonomousQualityEngine {
     }
 
     private fun isUiEmojiCodePoint(cp: Int): Boolean {
+        if (cp in EXEMPT_NOTATION_CODEPOINTS) return false
+        if (cp in 0x2654..0x265F) return false // Chess pieces ♔..♟
         return cp in 0x1F300..0x1FAFF || // Misc Symbols & Pictographs, Emoticons, Transport, Extended Pictographs
             cp in 0x1F1E6..0x1F1FF ||    // Regional flags
             cp in 0x2600..0x26FF ||      // Misc symbols (sun, umbrella, gear/warning/heart etc.)

@@ -263,7 +263,9 @@ class OpenAiCompatibleAdapter(
             providerId != ProviderId.DEEPSEEK &&
             !request.model.id.contains("deepseek", ignoreCase = true)
         val isOpenAiReasoning = providerId == ProviderId.OPENAI && isOpenAiReasoningModel(request.model.id)
-        val maxOutputTokens = ConversationContextCompactor.recommendedMaxOutputTokens(request.model, compacted.estimatedInputTokens)
+        val maxOutputTokens = request.maxOutputTokens?.takeIf { it > 0 }?.coerceAtMost(
+            request.model.maxCompletionTokens?.takeIf { it > 0 } ?: Int.MAX_VALUE
+        ) ?: ConversationContextCompactor.recommendedMaxOutputTokens(request.model, compacted.estimatedInputTokens)
 
         val strippedFields = mutableSetOf<String>()
         val includeTools = parsedToolsArray != null && request.model.supportsTools
@@ -928,12 +930,14 @@ class AnthropicAdapter(
             it.content.length + it.toolResults.sumOf { tr -> tr.content.length }
         }) / 3 + 256
         val wantsExtendedThinking = request.enableHighThinking && !request.forceDisableReasoning
-        var maxTokens = ConversationContextCompactor.recommendedMaxOutputTokens(request.model, estInputTokens)
+        val providerCap = request.model.maxCompletionTokens?.takeIf { it > 0 } ?: 64_000
+        var maxTokens = request.maxOutputTokens?.takeIf { it > 0 }?.coerceAtMost(providerCap)
+            ?: ConversationContextCompactor.recommendedMaxOutputTokens(request.model, estInputTokens).coerceAtMost(providerCap)
         val thinkingBudgetTokens = if (wantsExtendedThinking) {
-            (maxTokens / 2).coerceIn(2_048, 16_384)
+            (maxTokens / 3).coerceIn(2_048, 16_384)
         } else 0
-        if (wantsExtendedThinking && maxTokens <= thinkingBudgetTokens) {
-            maxTokens = (thinkingBudgetTokens + 2_048).coerceAtMost(request.model.maxCompletionTokens ?: 32_768)
+        if (wantsExtendedThinking && (maxTokens - thinkingBudgetTokens) < 16_384) {
+            maxTokens = maxOf(maxTokens, (thinkingBudgetTokens + 16_384)).coerceAtMost(providerCap)
         }
 
         val payload = JSONObject().apply {

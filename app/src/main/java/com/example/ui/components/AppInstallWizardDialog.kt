@@ -33,8 +33,9 @@ import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -130,8 +131,30 @@ fun AppInstallWizardDialog(
     var targetMode by remember { mutableStateOf(InstallTargetMode.STANDALONE_APK) }
 
     var isBuilding by remember { mutableStateOf(false) }
+    var isSavingApk by remember { mutableStateOf(false) }
+    var savedApkNote by remember { mutableStateOf<String?>(null) }
     var buildError by remember { mutableStateOf<String?>(null) }
     var verifiedApk by remember { mutableStateOf<VerifiedApkArtifact?>(null) }
+
+    val saveApkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")
+    ) { destUri ->
+        val apk = verifiedApk ?: return@rememberLauncherForActivityResult
+        if (destUri == null) return@rememberLauncherForActivityResult
+        isSavingApk = true
+        scope.launch {
+            val result = AioApkBuilderAndSigner.saveApkToUri(context, apk.apkFile, destUri)
+            isSavingApk = false
+            result.onSuccess { bytes ->
+                val kb = (bytes / 1024L).coerceAtLeast(1L)
+                savedApkNote = "Saved ${AioApkBuilderAndSigner.suggestedExportFileName(apk.appLabel)} ($kb KB). Open it from Files or Downloads to install."
+                onResultToast("APK saved ($kb KB)")
+            }.onFailure { err ->
+                buildError = err.message ?: "Could not save APK to selected folder."
+                onResultToast("Save failed: ${err.message ?: "error"}")
+            }
+        }
+    }
 
     val previewBitmap = remember(design, appLabel) {
         val current = design.copy(label = appLabel.ifBlank { "AIO App" })
@@ -214,6 +237,7 @@ fun AppInstallWizardDialog(
             InstallTargetMode.STANDALONE_APK -> {
                 step = 2
                 isBuilding = true
+                savedApkNote = null
                 buildError = null
                 verifiedApk = null
                 scope.launch {
@@ -525,8 +549,8 @@ fun AppInstallWizardDialog(
                             InstallOptionCard(
                                 selected = targetMode == InstallTargetMode.STANDALONE_APK,
                                 icon = Icons.Outlined.Android,
-                                title = "Standalone APK (AIO Signed & Verified)",
-                                subtitle = "Compiles a self-contained Android APK on your phone, signed by your persistent AIO Signing Key with SHA-256 verification.",
+                                title = "Standalone APK (Save or Share)",
+                                subtitle = "Builds and signs a self-contained Android APK on your device. Save it to Downloads or share it anywhere — no install permission needed.",
                                 badge = "RECOMMENDED",
                                 tag = "install_mode_apk"
                             ) { targetMode = InstallTargetMode.STANDALONE_APK }
@@ -544,7 +568,7 @@ fun AppInstallWizardDialog(
                                 selected = targetMode == InstallTargetMode.CLOUD_GITHUB_APK,
                                 icon = Icons.Outlined.CloudUpload,
                                 title = "Cloud GitHub Actions Build",
-                                subtitle = "Publishes and builds via your connected GitHub workspace release pipeline.",
+                                subtitle = "Publishes and builds via your connected GitHub repository under Settings → Advanced.",
                                 badge = "CLOUD",
                                 tag = "install_mode_cloud"
                             ) { targetMode = InstallTargetMode.CLOUD_GITHUB_APK }
@@ -648,7 +672,7 @@ fun AppInstallWizardDialog(
                                                     text = "AIO Key Signature Verified",
                                                     fontFamily = SpaceGroteskFamily,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = Color(0xFF059669)
+                                                    color = MaterialTheme.colorScheme.primary
                                                 )
                                             }
                                             Text(
@@ -670,6 +694,32 @@ fun AppInstallWizardDialog(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            Text(
+                                                text = savedApkNote
+                                                    ?: "Save to Downloads or share this APK, then open it from your Files app to install.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (savedApkNote != null) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.padding(top = 4.dp)
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    val summary = AioApkBuilderAndSigner.buildExportSummary(apk)
+                                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("APK Build Details", summary))
+                                                    onResultToast("Copied APK verification details")
+                                                },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("install_wizard_copy_details_btn")
+                                            ) {
+                                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Copy details")
+                                            }
                                         }
                                     }
                                     }
@@ -734,23 +784,22 @@ fun AppInstallWizardDialog(
                                 ) {
                                     Icon(Icons.Outlined.Share, null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Export APK")
+                                    Text("Share APK")
                                 }
                                 Button(
+                                    enabled = !isSavingApk,
                                     onClick = {
-                                        val launched = AioApkBuilderAndSigner.launchSystemApkInstaller(context, apk.apkFile)
-                                        if (!launched) {
-                                            onResultToast("Enable \"Install unknown apps\" for AIO Mobile, then tap Install APK.")
-                                        }
+                                        val suggested = AioApkBuilderAndSigner.suggestedExportFileName(apk.appLabel)
+                                        saveApkLauncher.launch(suggested)
                                     },
                                     modifier = Modifier
                                         .weight(1.25f)
                                         .heightIn(min = 48.dp)
-                                        .testTag("install_wizard_install_apk_btn")
+                                        .testTag("install_wizard_save_apk_btn")
                                 ) {
-                                    Icon(Icons.Outlined.InstallMobile, null, modifier = Modifier.size(17.dp))
+                                    Icon(Icons.Outlined.Download, null, modifier = Modifier.size(17.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Install on Phone")
+                                    Text(if (isSavingApk) "Saving…" else "Save APK")
                                 }
                             } else if (!isBuilding) {
                                 TextButton(

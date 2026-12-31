@@ -56,7 +56,7 @@ object LegacyHtmlNormalizer {
         RegexOption.IGNORE_CASE
     )
     private val BARE_THREE_IMPORT_REGEX = Regex(
-        """(?:import|export)\s*(?:[\w*{}\s,]+\bfrom\s*)?['"]three(?:/addons/[^'"]*)?['"]|import\s*\(\s*['"]three(?:/addons/[^'"]*)?['"]\s*\)"""
+        """(?:import|export)\s*(?:[\w*{}\s,]+\bfrom\s*)?['"]three(?:/(?:addons|examples/jsm)/[^'"]*)?['"]|import\s*\(\s*['"]three(?:/(?:addons|examples/jsm)/[^'"]*)?['"]\s*\)"""
     )
     private val MUSE_SPECIFIER_PATTERN =
         """(?:https?://(?:cdn\.jsdelivr\.net|unpkg\.com|esm\.sh|cdn\.skypack\.dev)/[^'"]*muse-motion[^'"]*|\.{0,2}/(?:[^'"\s]*/)?(?:muse-motion(?:\.global)?(?:\.min)?\.m?js|muse(?:-motion)?/(?:src/)?engine\.m?js)|muse-motion(?:/(?:engine|react|global|dist/[^'"]*|src/[^'"]*))?)"""
@@ -479,6 +479,7 @@ object LegacyHtmlNormalizer {
                 if (includeThree) {
                     if (!imports.has("three")) imports.put("three", THREE_MODULE_VENDOR_URL)
                     if (!imports.has("three/addons/")) imports.put("three/addons/", THREE_ADDONS_VENDOR_URL)
+                    if (!imports.has("three/examples/jsm/")) imports.put("three/examples/jsm/", THREE_ADDONS_VENDOR_URL)
                 }
                 if (includeMuse) {
                     if (!imports.has("muse-motion")) imports.put("muse-motion", MUSE_MOTION_MODULE_VENDOR_URL)
@@ -497,6 +498,7 @@ object LegacyHtmlNormalizer {
             if (includeThree) {
                 add(""""three":"$THREE_MODULE_VENDOR_URL"""")
                 add(""""three/addons/":"$THREE_ADDONS_VENDOR_URL"""")
+                add(""""three/examples/jsm/":"$THREE_ADDONS_VENDOR_URL"""")
             }
             if (includeMuse) {
                 add(""""muse-motion":"$MUSE_MOTION_MODULE_VENDOR_URL"""")
@@ -640,7 +642,23 @@ object LegacyHtmlNormalizer {
                 else -> "$out\n$shimScript"
             }
         }
+        out = rewriteGeneratedMediaUrlsForWebView(out)
         return out
+    }
+
+    private val GENERATED_MEDIA_REF_REGEX = Regex(
+        """aio-(?:media|audio)://(?:/[^"'()\s<>]*/)?([A-Za-z0-9._-]+)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal fun rewriteGeneratedMediaUrlsForWebView(html: String): String {
+        if (!html.contains("aio-media://", ignoreCase = true) && !html.contains("aio-audio://", ignoreCase = true)) {
+            return html
+        }
+        return GENERATED_MEDIA_REF_REGEX.replace(html) { m ->
+            val fileName = m.groupValues[1].trim()
+            if (fileName.isBlank()) m.value else "${LEGACY_ORIGIN_BASE_URL}aio-media/$fileName"
+        }
     }
 
     private fun escapeHtml(s: String): String =

@@ -254,7 +254,11 @@ object AioStagedCreationEngine {
      * sub-steps, drafts working pieces inside `[[STAGE_DRAFT: ...]]`, verifies each stage, and
      * synthesizes the final response directly from its verified drafts.
      */
-    fun buildStageReasoningPrompt(prompt: String, category: ArtifactCategory?): String {
+    fun buildStageReasoningPrompt(
+        prompt: String,
+        category: ArtifactCategory?,
+        isWorkspaceMode: Boolean = false
+    ): String {
         val cat = category ?: return ""
         return when (cat) {
             ArtifactCategory.ANIMATION_MOTION -> buildString {
@@ -267,16 +271,28 @@ object AioStagedCreationEngine {
             }
             ArtifactCategory.GAME, ArtifactCategory.THREE_D_MODEL -> buildString {
                 append("\n\nCREATIVE DIRECTION (${cat.label.uppercase()}):\n")
-                append("- Ship ONE complete playable ```aio or ```html file (no project folders, no scaffold).\n")
+                if (isWorkspaceMode) {
+                    append("- Structure clean modular files inside the active `/projects/<slug>/` workspace (`src/index.html`, styles, modules) via `write_files_batch` / `apply_patch`, then verify with `dusk_check` / `preview_verify`.\n")
+                } else {
+                    append("- Ship ONE complete playable ```aio or ```html file (no project folders, no scaffold).\n")
+                }
                 append("- First painted frame renders immediately; wire responsive touch/pointer controls, retry/reset, and cohesive visual craft.\n")
                 append("- Use crisp inline `<svg>` icons if needed (no raw Unicode emoji icons) and valid ES6 JS.\n")
-                append("- Reply with one short intro sentence, ONE complete runnable ```aio (or ```html) fence, and a brief control note.")
+                if (!isWorkspaceMode) {
+                    append("- Reply with one short intro sentence, ONE complete runnable ```aio (or ```html) fence, and a brief control note.")
+                }
             }
             else -> buildString {
                 append("\n\nCREATIVE DIRECTION (${cat.label.uppercase()}):\n")
-                append("- Focus on authentic typography, cohesive surface contrast, and complete real interactivity in ONE ```aio or ```html fence.\n")
+                if (isWorkspaceMode) {
+                    append("- Architect clean modular screens, state stores, styles, and utilities inside the active `/projects/<slug>/` workspace via `write_files_batch` / `apply_patch`, and verify with `dusk_check` / `preview_verify`.\n")
+                } else {
+                    append("- Focus on authentic typography, cohesive surface contrast, and complete real interactivity in ONE ```aio or ```html fence.\n")
+                }
                 append("- Respect mobile safe-areas (`var(--aio-safe-top, env(safe-area-inset-top))`) and responsive sizing with zero horizontal overflow.\n")
-                append("- Reply with one short intro sentence, ONE complete runnable ```aio (or ```html) fence, and no workflow/checklist chatter.")
+                if (!isWorkspaceMode) {
+                    append("- Reply with one short intro sentence, ONE complete runnable ```aio (or ```html) fence, and no workflow/checklist chatter.")
+                }
             }
         }
     }

@@ -97,8 +97,97 @@ object ProjectAssetPackager {
         }
     }
 
+    private val BARE_THREE_MODULE_REGEX = Regex(
+        """(?:import|export)\s*(?:[\w*{}\s,]+\bfrom\s*)?['"]three(?:/(?:addons|examples/jsm)/[^'"]*)?['"]|import\s*\(\s*['"]three(?:/(?:addons|examples/jsm)/[^'"]*)?['"]\s*\)"""
+    )
+    private val BARE_MUSE_MODULE_REGEX = Regex(
+        """(?:import|export)\s*(?:[\w*{}\s,]+\bfrom\s*)?['"](?:https?://[^'"]*muse-motion[^'"]*|\.{0,2}/[^'"]*muse-motion[^'"]*|muse-motion(?:/[^'"]*)?)['"]|import\s*\(\s*['"](?:https?://[^'"]*muse-motion[^'"]*|\.{0,2}/[^'"]*muse-motion[^'"]*|muse-motion(?:/[^'"]*)?)['"]\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CDN_THREE_MODULE_SPEC_REGEX = Regex(
+        """(\bfrom\s*|\bimport\s*\(\s*)(['"])https?://(?:cdn\.jsdelivr\.net|unpkg\.com|esm\.sh|cdn\.skypack\.dev|cdnjs\.cloudflare\.com)/(?:[^'"]*/)?three(?:@[^/'"]+)?(?:/(?:build/three\.module(?:\.min)?\.js|(?:examples/)?jsm/([^'"]+)))?\2""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CDN_MUSE_SPEC_REGEX = Regex(
+        """(\bfrom\s*|\bimport\s*\(\s*)(['"])(?:https?://[^'"]*muse-motion[^'"]*|\.{0,2}/[^'"]*muse-motion[^'"]*|muse-motion(?:/[^'"]*)?)\2""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CDN_CLASSIC_THREE_SCRIPT_REGEX = Regex(
+        """(<script\b[^>]*\bsrc\s*=\s*)(['"])https?://(?:cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com)/(?:[^'"]*/)?three(?:@[^/'"]+)?/build/three(?:\.min)?\.js(?:\?[^'"]*)?\2([^>]*>)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CDN_MUSE_SCRIPT_REGEX = Regex(
+        """(<script\b[^>]*\bsrc\s*=\s*)(['"])[^'"]*muse-motion[^'"]*\2([^>]*>)""",
+        RegexOption.IGNORE_CASE
+    )
+
     fun rewriteBareModuleImportsToLocalVendor(html: String): String {
-        return html
+        if (html.isBlank()) return html
+        var out = CDN_CLASSIC_THREE_SCRIPT_REGEX.replace(html) { m ->
+            "${m.groupValues[1]}${m.groupValues[2]}https://aio.ark.local/vendor/three/three.min.js${m.groupValues[2]}${m.groupValues[3]}"
+        }
+        out = CDN_MUSE_SCRIPT_REGEX.replace(out) { m ->
+            val attrs = "${m.groupValues[1]} ${m.groupValues[3]}".lowercase()
+            val target = if (attrs.contains("module")) {
+                "https://aio.ark.local/vendor/muse-motion.js"
+            } else {
+                "https://aio.ark.local/vendor/muse-motion.global.js"
+            }
+            "${m.groupValues[1]}${m.groupValues[2]}$target${m.groupValues[2]}${m.groupValues[3]}"
+        }
+        out = CDN_THREE_MODULE_SPEC_REGEX.replace(out) { m ->
+            val jsmSubpath = m.groupValues[3]
+            val targetSpec = if (jsmSubpath.isNotBlank()) "three/addons/$jsmSubpath" else "three"
+            "${m.groupValues[1]}${m.groupValues[2]}$targetSpec${m.groupValues[2]}"
+        }
+        val needsThree = BARE_THREE_MODULE_REGEX.containsMatchIn(out)
+        val hasMuse = BARE_MUSE_MODULE_REGEX.containsMatchIn(out)
+        if (hasMuse) {
+            out = CDN_MUSE_SPEC_REGEX.replace(out) { m ->
+                "${m.groupValues[1]}${m.groupValues[2]}muse-motion${m.groupValues[2]}"
+            }
+        }
+        if (!needsThree && !hasMuse) return out
+
+        val importMapRegex = Regex("""(<script\b[^>]*type\s*=\s*["']importmap["'][^>]*>)([\s\S]*?)(</script>)""", RegexOption.IGNORE_CASE)
+        val existingMap = importMapRegex.find(out)
+        if (existingMap != null) {
+            val merged = runCatching {
+                val root = org.json.JSONObject(existingMap.groupValues[2].trim().ifBlank { "{}" })
+                val imports = root.optJSONObject("imports") ?: org.json.JSONObject().also { root.put("imports", it) }
+                if (needsThree) {
+                    if (!imports.has("three")) imports.put("three", "https://aio.ark.local/vendor/three/three.module.min.js")
+                    if (!imports.has("three/addons/")) imports.put("three/addons/", "https://aio.ark.local/vendor/three/jsm/")
+                    if (!imports.has("three/examples/jsm/")) imports.put("three/examples/jsm/", "https://aio.ark.local/vendor/three/jsm/")
+                }
+                if (hasMuse) {
+                    if (!imports.has("muse-motion")) imports.put("muse-motion", "https://aio.ark.local/vendor/muse-motion.js")
+                }
+                existingMap.groupValues[1] + root.toString().replace("\\/", "/") + existingMap.groupValues[3]
+            }.getOrNull()
+            if (merged != null) return out.replaceRange(existingMap.range, merged)
+        }
+
+        val entries = buildList {
+            if (needsThree) {
+                add(""""three":"https://aio.ark.local/vendor/three/three.module.min.js"""")
+                add(""""three/addons/":"https://aio.ark.local/vendor/three/jsm/"""")
+                add(""""three/examples/jsm/":"https://aio.ark.local/vendor/three/jsm/"""")
+            }
+            if (hasMuse) {
+                add(""""muse-motion":"https://aio.ark.local/vendor/muse-motion.js"""")
+            }
+        }
+        val tag = """<script type="importmap">{"imports":{${entries.joinToString(",")}}}</script>"""
+        val headOpen = Regex("<head[^>]*>", RegexOption.IGNORE_CASE).find(out)
+        if (headOpen != null) {
+            return out.replaceRange(headOpen.range, "${headOpen.value}\n$tag")
+        }
+        val firstModule = Regex("<script\\b[^>]*type\\s*=\\s*[\"']module[\"'][^>]*>", RegexOption.IGNORE_CASE).find(out)
+        if (firstModule != null) {
+            return out.replaceRange(firstModule.range, "$tag\n${firstModule.value}")
+        }
+        return "$tag\n$out"
     }
 
     fun bundleSpecs(

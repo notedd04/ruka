@@ -3404,24 +3404,24 @@ private fun ChatWelcomeStage(
     val starters = remember {
         listOf(
             StarterItem(
-                prompt = "Build a multi-file Dusk WebGL 3D game architecture with Three.js importmap, fixed-timestep physics loop, instanced world geometry, tactical HUD, and WebAudio procedural sound effects",
-                title = "3D World",
-                icon = Icons.Outlined.Public
-            ),
-            StarterItem(
-                prompt = "Build a multi-file Dusk HTML5 Canvas 2D simulation engine with delta-time state machine, spatial collision grid, particle pool, hitstop feedback, and responsive touch + keyboard controls",
-                title = "2D Game",
+                prompt = "Build a fun interactive arcade mini game with smooth touch controls, score counter, and sound effects",
+                title = "Mini game",
                 icon = Icons.Outlined.Terminal
             ),
             StarterItem(
-                prompt = "Build a multi-file Dusk SaaS telemetry workstation dashboard with real-time SVG trend charts, filterable execution ledger, keyboard command palette, and persistent local state",
+                prompt = "Build a clean personal dashboard with interactive charts, filters, and light/dark styling",
                 title = "Dashboard",
                 icon = Icons.Outlined.Web
             ),
             StarterItem(
-                prompt = "Build an interactive technical architecture deck with slide transitions, live SVG system diagrams, monospace benchmarks, and keyboard/swipe navigation",
-                title = "Tech Brief",
+                prompt = "Create an interactive presentation deck explaining a big idea with clean visuals and swipe navigation",
+                title = "Interactive brief",
                 icon = Icons.AutoMirrored.Outlined.Assignment
+            ),
+            StarterItem(
+                prompt = "Create an interactive 3D visual scene I can orbit and explore on my phone",
+                title = "3D scene",
+                icon = Icons.Outlined.Public
             )
         )
     }

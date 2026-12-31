@@ -43,6 +43,12 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -476,6 +482,40 @@ class MainWorkspaceViewModel(
     fun deleteWorkspace(id: String) {
         viewModelScope.launch {
             if (workspaces.value.size > 1) {
+                runCatching {
+                    val convIds = container.database.conversationDao().observeByWorkspace(id).first().map { it.id }
+                    val nodeIds = container.database.knowledgeDao().observeNodes().first()
+                        .filter { it.workspaceId == id }.map { it.id }
+                    val wfIds = container.database.workflowDao().observeAll().first()
+                        .filter { it.workspaceId == id }.map { it.id }
+                    val now = System.currentTimeMillis()
+                    container.cloudTombstoneStore.recordDeletion(
+                        com.example.data.remote.CloudDeletionTombstoneStore.COL_WORKSPACES,
+                        id,
+                        now
+                    )
+                    convIds.forEach { convId ->
+                        container.cloudTombstoneStore.recordDeletion(
+                            com.example.data.remote.CloudDeletionTombstoneStore.COL_CONVERSATIONS,
+                            convId,
+                            now
+                        )
+                    }
+                    nodeIds.forEach { nodeId ->
+                        container.cloudTombstoneStore.recordDeletion(
+                            com.example.data.remote.CloudDeletionTombstoneStore.COL_KNOWLEDGE,
+                            nodeId,
+                            now
+                        )
+                    }
+                    wfIds.forEach { wfId ->
+                        container.cloudTombstoneStore.recordDeletion(
+                            com.example.data.remote.CloudDeletionTombstoneStore.COL_WORKFLOWS,
+                            wfId,
+                            now
+                        )
+                    }
+                }
                 val mediaPaths = container.database.deleteWorkspaceCascade(id)
                 mediaPaths.forEach { com.example.data.local.deleteManagedMediaFile(container.appContext, it) }
                 val fallback = workspaces.value.firstOrNull { it.id != id }?.id
@@ -879,6 +919,48 @@ class MainWorkspaceViewModel(
             com.example.engine.AioAuthEventBus.clearWebAuthData(container.appContext)
             refreshWorkspaceStatus()
         }
+    }
+
+    suspend fun deleteAccountAndAllData(credentialManager: CredentialManager?): Result<String> {
+        val currentUser = com.example.core.security.safeCurrentFirebaseUser(container.appContext)
+        if (currentUser != null) {
+            val cloudDelete = container.firestoreSyncRepository.deleteAllUserCloudData()
+            if (cloudDelete.isFailure) {
+                return Result.failure(
+                    cloudDelete.exceptionOrNull()
+                        ?: IllegalStateException("Unable to delete cloud sync data. Check your internet connection and retry.")
+                )
+            }
+            val authDelete = runCatching { currentUser.delete().await() }
+            val authErr = authDelete.exceptionOrNull()
+            if (authErr != null) {
+                if (authErr is FirebaseAuthRecentLoginRequiredException) {
+                    return Result.failure(
+                        IllegalStateException("For security, please sign out, sign back in with Google, and tap Delete account again.")
+                    )
+                }
+                return Result.failure(authErr)
+            }
+        }
+
+        withContext(Dispatchers.IO) {
+            runCatching { container.cloudTombstoneStore.clearAll() }
+            runCatching { container.keyVault.clearAllSecrets() }
+            runCatching { container.webSessionVault.clearAllSessions() }
+            runCatching { container.localMediaProxy.clearAllForSignOut() }
+            runCatching { com.example.gemini.android.WebSessionVault.clearAppWebViewCookies() }
+            runCatching { com.example.engine.AioAuthEventBus.clearWebAuthData(container.appContext) }
+            runCatching { com.example.core.security.clearWorkspaceAuthCaches() }
+            runCatching { container.database.clearAllTables() }
+            runCatching { com.example.data.local.SeedDataInitializer.ensureSeeded(container.database) }
+            runCatching { container.preferencesStore.resetAllForAccountDeletion() }
+            runCatching { credentialManager?.clearCredentialState(ClearCredentialStateRequest()) }
+            runCatching { Firebase.auth.signOut() }
+        }
+        refreshWorkspaceStatus()
+        refreshCatalog(forceRefresh = false)
+        refreshDuskWorkspace()
+        return Result.success("Your account, cloud sync records, and local workspace data have been deleted.")
     }
 
     fun markSignInPromptSeen() {
@@ -1543,10 +1625,10 @@ class MainWorkspaceViewModel(
                 isExplicitUserRetry = true
             ) { report ->
                 _workspaceActionMessage.value = if (report.passed) {
-                    "Dusk checks passed (${report.projectKind}, hash ${report.contentHash.take(8)})."
+                    "Project checks passed (${report.projectKind}, hash ${report.contentHash.take(8)})."
                 } else {
                     val errs = report.findings.count { it.severity == com.example.engine.FindingSeverity.ERROR }
-                    "Dusk check found $errs error(s). Tap a finding to open the file."
+                    "Project check found $errs error(s). Tap a finding to open the file."
                 }
             }
         }

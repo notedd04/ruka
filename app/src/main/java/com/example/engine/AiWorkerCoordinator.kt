@@ -45,7 +45,7 @@ class AiWorkerCoordinator(private val context: Context) {
             putExtra(AiWorkerProcessService.EXTRA_PROMPT_SUMMARY, request.userTextSummary.take(120))
             putExtra(AiWorkerProcessService.EXTRA_MODEL_ID, request.model.id)
         }
-        dispatchServiceIntent(intent)
+        dispatchServiceIntent(intent, requiresForeground = true)
     }
 
     fun resolveToolGate(
@@ -61,7 +61,7 @@ class AiWorkerCoordinator(private val context: Context) {
             putExtra(AiWorkerProcessService.EXTRA_APPROVAL_GRANTED, approved)
             putExtra(AiWorkerProcessService.EXTRA_APPROVAL_DETAIL, detail)
         }
-        dispatchServiceIntent(intent)
+        dispatchServiceIntent(intent, requiresForeground = false)
     }
 
     fun markErrorConsumed(taskId: String) {
@@ -89,7 +89,7 @@ class AiWorkerCoordinator(private val context: Context) {
             putExtra(AiWorkerProcessService.EXTRA_PROMPT_SUMMARY, promptSummary.take(120))
             putExtra(AiWorkerProcessService.EXTRA_MODEL_ID, modelId)
         }
-        dispatchServiceIntent(intent)
+        dispatchServiceIntent(intent, requiresForeground = true)
     }
 
     fun updateWorkerStream(
@@ -107,7 +107,20 @@ class AiWorkerCoordinator(private val context: Context) {
             if (reasoningText != null) putExtra(AiWorkerProcessService.EXTRA_REASONING_TEXT, reasoningText)
             putExtra(AiWorkerProcessService.EXTRA_TASK_STATUS, status.name)
         }
-        dispatchServiceIntent(intent)
+        if (!dispatchServiceIntent(intent, requiresForeground = false)) {
+            val current = getActiveTask()
+            if (current != null && current.taskId == taskId) {
+                AiWorkerProcessService.writeJournalDisk(
+                    context,
+                    current.copy(
+                        status = status,
+                        streamedText = fullBuffer ?: (current.streamedText + streamDelta),
+                        reasoningText = reasoningText ?: current.reasoningText,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
     }
 
     fun completeWorkerTurn(
@@ -121,15 +134,43 @@ class AiWorkerCoordinator(private val context: Context) {
                 putExtra(AiWorkerProcessService.EXTRA_ERROR_MESSAGE, errorMessage)
             }
         }
-        dispatchServiceIntent(intent)
+        if (!dispatchServiceIntent(intent, requiresForeground = false)) {
+            val current = getActiveTask()
+            if (current != null && current.taskId == taskId) {
+                val isFail = !errorMessage.isNullOrBlank()
+                AiWorkerProcessService.writeJournalDisk(
+                    context,
+                    current.copy(
+                        status = if (isFail) AiWorkerTaskStatus.FAILED else AiWorkerTaskStatus.COMPLETED,
+                        errorMessage = errorMessage,
+                        updatedAtMillis = System.currentTimeMillis(),
+                        completedAtMillis = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
     }
 
     fun cancelWorkerTurn(taskId: String = "") {
+        val current = getActiveTask()
+        if (current != null && current.isOngoing() && (taskId.isBlank() || current.taskId == taskId)) {
+            AiWorkerProcessService.writeJournalDisk(
+                context,
+                current.copy(
+                    status = AiWorkerTaskStatus.CANCELLED,
+                    toolStatus = null,
+                    pendingApprovalMsgId = "",
+                    pendingApprovalToolId = "",
+                    updatedAtMillis = System.currentTimeMillis(),
+                    completedAtMillis = System.currentTimeMillis()
+                )
+            )
+        }
         val intent = Intent(context, AiWorkerProcessService::class.java).apply {
             action = AiWorkerProcessService.ACTION_CANCEL_TASK
             putExtra(AiWorkerProcessService.EXTRA_TASK_ID, taskId)
         }
-        dispatchServiceIntent(intent)
+        dispatchServiceIntent(intent, requiresForeground = false)
     }
 
     fun getActiveTask(): AiWorkerJournalSnapshot? =
@@ -195,13 +236,14 @@ class AiWorkerCoordinator(private val context: Context) {
         }
     }.flowOn(Dispatchers.IO)
 
-    private fun dispatchServiceIntent(intent: Intent) {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    private fun dispatchServiceIntent(intent: Intent, requiresForeground: Boolean): Boolean {
+        return runCatching {
+            if (requiresForeground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
             }
-        }
+            true
+        }.getOrDefault(false)
     }
 }

@@ -470,7 +470,7 @@ class MediaPlaybackService : Service() {
         }
 
         val notification = builder
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(track?.title ?: "AIO Music")
             .setContentText(track?.let { "${it.artist} · ${it.album}" } ?: "Ready to play")
             .setContentIntent(openIntent)

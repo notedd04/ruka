@@ -49,7 +49,11 @@ class AioBuildStatusService : Service() {
 
         val projectId = intent?.getStringExtra(EXTRA_PROJECT_ID).orEmpty().ifBlank { "default_project" }
         val focusingOn = intent?.getStringExtra(EXTRA_FOCUSING_ON).orEmpty().ifBlank { "Syncing cloud runtime…" }
-        startForegroundSafely(buildNotification(focusingOn))
+        if (!startForegroundSafely(buildNotification(focusingOn))) {
+            CloudSyncWorker.schedule(applicationContext, projectId, delaySeconds = 5L)
+            stopSelfCleanly()
+            return START_NOT_STICKY
+        }
 
         syncJob?.cancel()
         syncJob = scope.launch {
@@ -98,18 +102,15 @@ class AioBuildStatusService : Service() {
         stopSelfCleanly()
     }
 
-    private fun startForegroundSafely(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val started = runCatching {
+    private fun startForegroundSafely(notification: Notification): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-                true
-            }.getOrDefault(false)
-            if (!started) {
-                runCatching { startForeground(NOTIF_ID, notification) }
+            } else {
+                startForeground(NOTIF_ID, notification)
             }
-        } else {
-            runCatching { startForeground(NOTIF_ID, notification) }
-        }
+            true
+        }.getOrDefault(false)
     }
 
     private fun updateNotification(contentText: String) {
@@ -145,7 +146,7 @@ class AioBuildStatusService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("AIO is running in the background")
             .setContentText(focusingOn.take(160))
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)

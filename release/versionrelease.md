@@ -1,3 +1,35 @@
+# AIO Mobile v0.3.1 — Version Release Notes
+
+- **App Name:** AIO Mobile
+- **Application ID:** `com.aistudio.aiomobile.vxqrtn`
+- **Version:** `0.3.1` (`versionCode` `14`)
+- **Min / Target / Compile SDK:** `27` / `36` / `36`
+- **Artifact:** `release/aiov0.3.1.apk`
+- **Size:** `6,863,831` bytes (~6.55 MB, R8 minified & resource-shrunk)
+- **SHA-256:** `0a8435735783757f255ecfe1f773924b3d35f79cd1608a08a2ea1ad88c334ce1`
+- **DEX Layout:** Single DEX (`classes.dex`)
+- **Signature Verification:** `apksigner verify --verbose` passed (APK Signature Scheme v2, 1 signer)
+
+## What Changed in v0.3.1 (Publishability, Normal-Chat Creation & Beta-Tester Readiness)
+
+- **Play-Safe APK Export (No Install Permission):** Removed `REQUEST_INSTALL_PACKAGES` from the manifest and upgraded the Export & Icon Studio wizard to **Save APK** (system file saver to Downloads/Files), **Share APK** (`FileProvider`), and **Copy details** (package ID, size, and SHA-256 verification summary).
+- **Zero-Permission Media & Opt-In Overlay:** Removed `READ_MEDIA_AUDIO` and `READ_EXTERNAL_STORAGE`, replaced device audio scanning with zero-permission document picking, and set the floating voice overlay to **off by default** (opt-in inside **Settings → Advanced**).
+- **SaaS-Grade Normal-Chat Creations & Offline Libraries:** Expanded model output token ceilings (up to 64k), prevented unrelated project bindings from hijacking fresh single-shot builds, bundled offline vendor rewriting for `three`, `three/addons/`, `three/examples/jsm/`, and `muse-motion` (including CDN specifiers and import-map merging), and exempted SVG/notation symbols in UI emoji checks.
+- **Rich Android Bridge APIs & Generated Media Serving:** Added structured collection storage (`AIO.db`), native Android print/PDF export (`AIO.print`), `Blob`/`ArrayBuffer` binary saving (`AIO.files.save`), image picker (`AIO.pickImage`), 12 MB document-reader streaming, and virtual HTTPS serving + HTTP Range playback for generated images and audio (`https://aio.ark.local/aio-media/<file>`).
+- **Firebase AI First + Split-Timeout Failover:** Enforced per-model thinking-level guards (`LOW` on `gemini-4-hydrogen` / `gemini-3.8-flash`, `MINIMAL` on `gemini-3.5-flash-lite`, `MEDIUM` default on `gemini-nano-banana-2.1`) and added automatic failover from primary Firebase AI models (`25s`) to `gemini-3.5-flash-lite` (`35s`) on timeouts, `429`, `503`, or `504` errors (never failing over on `400`, `403`, or cancellations). Removed the debug App Check fallback from release builds.
+- **Focused UX (AI Chat + Projects Studio):** Simplified onboarding copy, Chat welcome starters, and top-level Settings (`Account`, `AI`, `Appearance`), tucking Web Session, API keys, Workspace OAuth (Beta), Local Workspace/Terminal, overlay, and Diagnostics under **Advanced**. Renamed "Dusk 4 GB Virtual OS" wording to **Local Workspace**, defaulted project storage to on-device Local Workspace, and removed the placeholder `default_web_client_id`.
+- **Repo Hygiene & Reliability Fixes:** Hardened SSRF protections in `WebResearchClient`, added atomic cloud deletion tombstones, made read-only code inspection skip retry-guard mutation, deleted stray `6.4 MB` `app/apk.txt`, added `temporal/.gitkeep`, and archived old `V01_*.md` / phase audit docs to `docs/archive/`.
+
+## Verification Summary
+- `compile_applet` — Passed.
+- `:gemini-protocol:test` — Passed.
+- `:app:testDebugUnitTest` (`Phase2CreationAndQualityAuditTest`, `WorkModeResolverTest`, `PublishabilityReadinessTest`, `ProviderAndSyncAuditTest`) — Passed (33 tests).
+- `:app:assembleRelease` + `aapt2 dump badging` + `apksigner verify --verbose` — Passed (`REQUEST_INSTALL_PACKAGES`, `READ_MEDIA_AUDIO`, and `READ_EXTERNAL_STORAGE` confirmed absent from the release APK).
+
+> **Before Google Play Console upload:** Sign with your private upload keystore (or Play App Signing) and register the release/Play SHA-1 and SHA-256 fingerprints in Firebase.
+
+---
+
 # AIO Mobile v0.3.0 — Version Release Notes
 
 - **App Name:** AIO Mobile

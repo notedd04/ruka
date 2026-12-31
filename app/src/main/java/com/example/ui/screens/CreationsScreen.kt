@@ -2400,7 +2400,7 @@ private fun InteractiveCreationCard(
                     )
                     if (canInstallOrShareHtml) {
                         DropdownMenuItem(
-                            text = { Text("Install App · Sign APK") },
+                            text = { Text("Add to Home · Export APK") },
                             leadingIcon = { Icon(Icons.Outlined.InstallMobile, null) },
                             onClick = {
                                 menuExpanded = false
@@ -2410,7 +2410,7 @@ private fun InteractiveCreationCard(
                     }
                     if (onOpenInDusk != null) {
                         DropdownMenuItem(
-                            text = { Text("Open in Dusk Explorer") },
+                            text = { Text("Open Workspace Files") },
                             leadingIcon = { Icon(Icons.Outlined.Code, null) },
                             onClick = {
                                 menuExpanded = false
@@ -2420,7 +2420,7 @@ private fun InteractiveCreationCard(
                     }
                     if (onRunDuskCheck != null) {
                         DropdownMenuItem(
-                            text = { Text("Run Dusk Check") },
+                            text = { Text("Run Project Check") },
                             leadingIcon = { Icon(Icons.Outlined.Build, null) },
                             onClick = {
                                 menuExpanded = false

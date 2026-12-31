@@ -972,10 +972,19 @@ object DeviceActionHelper {
                 detail = cae.localizedMessage
             )
         } catch (se: SecurityException) {
+            val needsCamera = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA
+            ) != PackageManager.PERMISSION_GRANTED
             DeviceActionOutcome(
                 launched = false,
-                summary = "Flashlight blocked by system security policy",
-                detail = se.localizedMessage
+                summary = if (needsCamera) {
+                    "Camera permission needed to toggle the flashlight on this device."
+                } else {
+                    "Flashlight blocked by system security policy"
+                },
+                detail = se.localizedMessage,
+                requiredPermission = if (needsCamera) Manifest.permission.CAMERA else null
             )
         } catch (e: Exception) {
             DeviceActionOutcome(

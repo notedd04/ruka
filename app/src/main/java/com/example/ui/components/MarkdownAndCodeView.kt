@@ -876,7 +876,11 @@ private fun AioAttachmentCard(
                 val compileFiles = vfs.readTextFilesForCompile(attachment.projectId)
                 projectFileCount = compileFiles.size
                 if (compileFiles.isNotEmpty()) {
-                    compilePassed = DuskProjectCompiler.compileAndCheck(attachment.projectId, compileFiles).passed
+                    compilePassed = DuskProjectCompiler.compileAndCheck(
+                        projectId = attachment.projectId,
+                        files = compileFiles,
+                        readOnly = true
+                    ).passed
                 }
             }
         }
@@ -3473,6 +3477,8 @@ private fun looksLikeWorkspaceFilePath(token: String): Boolean {
     return clean.contains('/') || MD_WORKSPACE_FILE_REGEX.matches(clean)
 }
 
+private val MD_BARE_URL_REGEX = Regex("""https?://[^\s<>"')\]}]+""", RegexOption.IGNORE_CASE)
+
 private fun buildInlineAnnotated(
     text: String,
     primaryColor: Color = Color(0xFFB5492B),
@@ -3484,6 +3490,9 @@ private fun buildInlineAnnotated(
     val linkRegex = MD_INLINE_LINK_REGEX
     while (idx < text.length) {
         val linkMatch = if (text[idx] == '[') linkRegex.matchAt(text, idx) else null
+        val bareUrlMatch = if (linkMatch == null && (text.startsWith("http://", idx, true) || text.startsWith("https://", idx, true))) {
+            MD_BARE_URL_REGEX.matchAt(text, idx)
+        } else null
         when {
             linkMatch != null -> {
                 val label = linkMatch.groupValues[1]
@@ -3505,6 +3514,27 @@ private fun buildInlineAnnotated(
                     append(display)
                 }
                 idx = linkMatch.range.last + 1
+            }
+            bareUrlMatch != null -> {
+                var cleanUrl = bareUrlMatch.value.trimEnd('.', ',', ';', '!', '?')
+                while (cleanUrl.endsWith(')') && cleanUrl.count { it == '(' } < cleanUrl.count { it == ')' }) {
+                    cleanUrl = cleanUrl.dropLast(1).trimEnd('.', ',', ';', '!', '?')
+                }
+                withLink(
+                    LinkAnnotation.Clickable(
+                        tag = "bare_url_$idx",
+                        styles = TextLinkStyles(
+                            style = SpanStyle(
+                                color = primaryColor,
+                                textDecoration = TextDecoration.Underline,
+                                fontWeight = FontWeight.Medium
+                            )
+                        )
+                    ) { onOpenExternalUrl?.invoke(cleanUrl) }
+                ) {
+                    append(cleanUrl)
+                }
+                idx += cleanUrl.length
             }
             text.startsWith("**", idx) -> {
                 val end = text.indexOf("**", idx + 2)

@@ -1916,6 +1916,10 @@ class ChatViewModel(
             _activeConversationId.value = null
         }
         viewModelScope.launch {
+            container.cloudTombstoneStore.recordDeletion(
+                com.example.data.remote.CloudDeletionTombstoneStore.COL_CONVERSATIONS,
+                id
+            )
             runCatching {
                 com.example.engine.ChatAttachmentStore.deleteConversationFiles(container.appContext, id)
             }
@@ -1933,6 +1937,10 @@ class ChatViewModel(
             _activeConversationId.value = null
         }
         viewModelScope.launch(Dispatchers.IO) {
+            container.cloudTombstoneStore.recordDeletion(
+                com.example.data.remote.CloudDeletionTombstoneStore.COL_CONVERSATIONS,
+                id
+            )
             val prefs = container.preferencesStore.preferences.first()
             val ref = container.geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
             if (ref.id.isNotBlank()) {

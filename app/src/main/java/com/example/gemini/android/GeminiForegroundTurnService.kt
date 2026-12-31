@@ -207,14 +207,16 @@ class GeminiForegroundTurnService : Service() {
     }
 
     private fun startForegroundSafely(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val started = runCatching {
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(ONGOING_NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-                true
-            }.getOrDefault(false)
-            if (!started) runCatching { startForeground(ONGOING_NOTIF_ID, notification) }
-        } else {
-            runCatching { startForeground(ONGOING_NOTIF_ID, notification) }
+            } else {
+                startForeground(ONGOING_NOTIF_ID, notification)
+            }
+            true
+        }.getOrDefault(false)
+        if (!started && activeJobs.isEmpty() && activeBuildIds.isEmpty()) {
+            runCatching { stopSelf() }
         }
     }
 
@@ -249,7 +251,7 @@ class GeminiForegroundTurnService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ONGOING)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(if (isBuildLoop) "AIO is building in the background" else "AIO is running in the background")
             .setContentText(status.take(140))
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
@@ -275,7 +277,7 @@ class GeminiForegroundTurnService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notif = NotificationCompat.Builder(this, CHANNEL_DONE)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(preview.ifBlank { "Tap to return to the chat." })
             .setAutoCancel(true)

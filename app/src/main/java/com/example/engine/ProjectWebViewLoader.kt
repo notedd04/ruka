@@ -321,6 +321,8 @@ class ProjectWebViewLoader(
             }
         }
 
+        tryServeAioMedia(request)?.let { return it }
+
         val effectiveHostSlug = hostSlug ?: return null
         val targetSlug = expectedSlug ?: effectiveHostSlug
         val projectRoot = File(vfs.workRoot, targetSlug)
@@ -520,6 +522,80 @@ class ProjectWebViewLoader(
         }
         val encoding = if (isBinaryOrMediaMime(mime)) null else "UTF-8"
         return WebResourceResponse(mime, encoding, 200, "OK", headers, FileInputStream(resolvedFile))
+    }
+
+    fun tryServeAioMedia(request: WebResourceRequest?): WebResourceResponse? {
+        val reqUri = request?.url ?: return null
+        val scheme = reqUri.scheme?.lowercase(Locale.US).orEmpty()
+        val host = reqUri.host?.lowercase(Locale.US).orEmpty()
+        val path = reqUri.path.orEmpty()
+        val candidateName: String? = when {
+            (scheme == "https" || scheme == "http") &&
+                (host == "aio.ark.local" || (host.startsWith("p-") && host.endsWith(".aio.local"))) &&
+                path.startsWith("/aio-media/") -> path.removePrefix("/aio-media/")
+            scheme == "aio-media" || scheme == "aio-audio" -> path.ifBlank { reqUri.schemeSpecificPart }.substringAfterLast('/')
+            else -> null
+        }
+        val cleanName = candidateName?.trim()?.substringBefore('?')?.substringBefore('#')?.takeIf {
+            it.isNotBlank() &&
+                !it.contains('/') &&
+                !it.contains('\\') &&
+                !it.contains("..") &&
+                !it.contains('\u0000')
+        } ?: return null
+
+        val allowedRoots = listOf(
+            File(context.applicationContext.filesDir, "creative_assets"),
+            File(context.applicationContext.filesDir, "aio_saved_media")
+        )
+        val targetFile = allowedRoots.firstNotNullOfOrNull { root ->
+            runCatching {
+                val rootCanon = root.canonicalFile
+                val candidate = File(rootCanon, cleanName).canonicalFile
+                if (candidate.path.startsWith(rootCanon.path + File.separator) && candidate.isFile && candidate.exists()) {
+                    candidate
+                } else null
+            }.getOrNull()
+        } ?: return null
+
+        val mediaCors = corsHeadersForVendorAsset()
+        if (request.method.equals("OPTIONS", ignoreCase = true)) {
+            return WebResourceResponse("text/plain", "UTF-8", 204, "No Content", mediaCors, ByteArrayInputStream(ByteArray(0)))
+        }
+        val mime = mimeTypeForPath(targetFile.name)
+        val totalLength = targetFile.length()
+        val rangeHeader = request.requestHeaders?.entries?.firstOrNull { it.key.equals("Range", true) }?.value
+        val parsedRange = parseByteRangeHeader(rangeHeader, totalLength)
+        if (parsedRange != null) {
+            val range = parsedRange.getOrNull() ?: return WebResourceResponse(
+                "text/plain",
+                "UTF-8",
+                416,
+                "Range Not Satisfiable",
+                mediaCors + mapOf("Content-Range" to "bytes */$totalLength"),
+                ByteArrayInputStream(ByteArray(0))
+            )
+            val fis = FileInputStream(targetFile)
+            try {
+                skipFully(fis, range.start)
+            } catch (t: Throwable) {
+                runCatching { fis.close() }
+                throw t
+            }
+            val headers = mediaCors + mapOf(
+                "Accept-Ranges" to "bytes",
+                "Content-Range" to "bytes ${range.start}-${range.end}/${range.totalLength}",
+                "Content-Length" to range.contentLength.toString()
+            )
+            val encoding = if (isBinaryOrMediaMime(mime)) null else "UTF-8"
+            return WebResourceResponse(mime, encoding, 206, "Partial Content", headers, BoundedFileRangeInputStream(fis, range.contentLength))
+        }
+        val headers = mediaCors + mapOf(
+            "Accept-Ranges" to "bytes",
+            "Content-Length" to totalLength.toString()
+        )
+        val encoding = if (isBinaryOrMediaMime(mime)) null else "UTF-8"
+        return WebResourceResponse(mime, encoding, 200, "OK", headers, FileInputStream(targetFile))
     }
 
     private fun skipFully(stream: InputStream, bytesToSkip: Long) {

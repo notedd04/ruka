@@ -27,7 +27,8 @@ enum class SecretProviderKey(
     XAI("key_xai", "xAI / Grok API Key", "XAI_API_KEY"),
     ANTHROPIC("key_anthropic", "Anthropic Claude API Key", "ANTHROPIC_API_KEY"),
     OPENAI("key_openai", "OpenAI API Key", "OPENAI_API_KEY"),
-    POLLINATIONS("key_pollinations", "Pollinations Token (Optional)", "POLLINATIONS_API_KEY")
+    POLLINATIONS("key_pollinations", "Pollinations Token (Optional)", "POLLINATIONS_API_KEY"),
+    JAMENDO("key_jamendo", "Jamendo Client ID (Optional)", "JAMENDO_CLIENT_ID")
 }
 
 data class KeySourceStatus(

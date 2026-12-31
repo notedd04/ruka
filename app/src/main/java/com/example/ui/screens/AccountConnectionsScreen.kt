@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Extension
@@ -143,6 +144,7 @@ fun AccountConnectionsScreen(
     onRefreshRemoteCompute: () -> Unit,
     onStartGithubDeviceFlow: (String) -> Unit,
     onCancelGithubDeviceFlow: () -> Unit,
+    onDeleteAccountAndData: suspend () -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -155,6 +157,8 @@ fun AccountConnectionsScreen(
     var showComputeDetails by remember { mutableStateOf(false) }
     var isSyncingUsage by remember { mutableStateOf(false) }
     var pendingDisconnect by remember { mutableStateOf<WebAccountRecord?>(null) }
+    var showDeleteAccountConfirm by remember { mutableStateOf(false) }
+    var isDeletingAccount by remember { mutableStateOf(false) }
 
     val activeWebAcct = remember(webAccounts, preferences.activeWebAccountId) {
         webAccounts.firstOrNull { it.id == preferences.activeWebAccountId } ?: webAccounts.firstOrNull()
@@ -262,7 +266,7 @@ fun AccountConnectionsScreen(
                                     text = when (preferences.geminiConnectionMode) {
                                         GeminiConnectionMode.WEB_SESSION -> "Web session"
                                         GeminiConnectionMode.GEMINI_API -> "Gemini API"
-                                        GeminiConnectionMode.GOOGLE_ACCOUNT -> "Google account"
+                                        GeminiConnectionMode.GOOGLE_ACCOUNT -> "Firebase AI"
                                     },
                                     tone = AioBadgeTone.ACCENT
                                 )
@@ -272,7 +276,24 @@ fun AccountConnectionsScreen(
                 }
             }
 
-            // 2. Gemini Session Health & Live Usage Meters Card
+            // 1b. Primary Built-in AI card (Firebase AI) for standard beta testers
+            if (!preferences.developerMode) {
+                item(key = "firebase_ai_primary") {
+                    AioSettingsGroup(title = "Built-in Gemini AI") {
+                        AioSettingsRow(
+                            title = "Firebase AI active",
+                            subtitle = "Ready out of the box — no API key needed. Sign in below to sync chats and projects across devices.",
+                            badgeText = "Ready",
+                            badgeTone = AioBadgeTone.POSITIVE,
+                            icon = Icons.Outlined.AutoAwesome,
+                            showChevron = false
+                        )
+                    }
+                }
+            }
+
+            // 2. Gemini Session Health & Live Usage Meters Card (Advanced / Developer Mode)
+            if (preferences.developerMode) {
             item(key = "gemini_session_health") {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -548,6 +569,7 @@ fun AccountConnectionsScreen(
                     }
                 }
             }
+            }
 
             // 5. Google Workspace & Cloud Backup Hub
             item(key = "google_workspace_hub") {
@@ -645,20 +667,36 @@ fun AccountConnectionsScreen(
             }
 
             // 6. Quiet danger row at the bottom
-            if (activeWebAcct != null) {
+            if ((preferences.developerMode && activeWebAcct != null) || currentUser != null) {
                 item(key = "danger_disconnect") {
                     Spacer(Modifier.height(4.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     AioSettingsGroup {
-                        AioSettingsRow(
-                            title = "Disconnect ${activeWebAcct.label}",
-                            subtitle = "Wipes encrypted cookies only; local chats remain",
-                            icon = Icons.Outlined.DeleteOutline,
-                            destructive = true,
-                            showChevron = false,
-                            testTag = "profile_disconnect_gemini_row",
-                            onClick = { pendingDisconnect = activeWebAcct }
-                        )
+                        if (preferences.developerMode && activeWebAcct != null) {
+                            AioSettingsRow(
+                                title = "Disconnect ${activeWebAcct.label}",
+                                subtitle = "Wipes encrypted cookies only; local chats remain",
+                                icon = Icons.Outlined.DeleteOutline,
+                                destructive = true,
+                                showChevron = false,
+                                testTag = "profile_disconnect_gemini_row",
+                                onClick = { pendingDisconnect = activeWebAcct }
+                            )
+                        }
+                        if (preferences.developerMode && activeWebAcct != null && currentUser != null) {
+                            AioGroupDivider()
+                        }
+                        if (currentUser != null) {
+                            AioSettingsRow(
+                                title = if (isDeletingAccount) "Deleting account & data…" else "Delete account & cloud data",
+                                subtitle = "Erases your cloud sync data, keys, and local workspace permanently",
+                                icon = Icons.Outlined.DeleteOutline,
+                                destructive = true,
+                                showChevron = false,
+                                testTag = "profile_delete_account_row",
+                                onClick = { if (!isDeletingAccount) showDeleteAccountConfirm = true }
+                            )
+                        }
                     }
                 }
             }
@@ -678,6 +716,29 @@ fun AccountConnectionsScreen(
                 Toast.makeText(context, "Disconnected ${acct.label}", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { pendingDisconnect = null }
+        )
+    }
+
+    if (showDeleteAccountConfirm) {
+        AioConfirmDialog(
+            title = "Delete account & all data?",
+            message = "Permanently deletes your AIO account link, cloud sync data, saved API keys, and local chats/projects on this device.",
+            confirmLabel = "Delete everything",
+            destructive = true,
+            onConfirm = {
+                showDeleteAccountConfirm = false
+                isDeletingAccount = true
+                scope.launch {
+                    val outcome = onDeleteAccountAndData()
+                    isDeletingAccount = false
+                    Toast.makeText(
+                        context,
+                        outcome.getOrElse { it.localizedMessage ?: "Account deletion failed." },
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            },
+            onDismiss = { showDeleteAccountConfirm = false }
         )
     }
 }
